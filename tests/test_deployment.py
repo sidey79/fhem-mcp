@@ -45,7 +45,9 @@ def test_proxy_dependency_is_exactly_pinned_and_managed_by_renovate() -> None:
     renovate = json.loads((ROOT / "renovate.json").read_text())
     assert "customManagers:dockerfileVersions" in renovate["extends"]
     package_rules = renovate["packageRules"]
+    # Versions are set by the release workflow, not by dependency updates.
+    assert not any("bumpVersion" in rule for rule in package_rules)
     assert any(
-        rule.get("matchManagers") == ["pep621"] and rule.get("bumpVersion") == "patch"
+        rule.get("matchManagers") == ["dockerfile"] and rule.get("pinDigests")
         for rule in package_rules
     )
