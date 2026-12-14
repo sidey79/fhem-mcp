@@ -1,0 +1,139 @@
+name: release
+
+# The only workflow that publishes images.
+#   schedule           weekly: patch release if image-relevant files changed
+#   workflow_dispatch  dry-run, the weekly run by hand, or release the version
+#                      set in pyproject.toml (first release, minor, major)
+#   release            a GitHub release made by hand; its tag must match
+on:
+  schedule:
+    - cron: '17 4 * * 1' # Mondays, 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - weekly
+          - version
+  release:
+    types: [published]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.release == 'true' && inputs.mode != 'dry-run' }}
+      version: ${{ steps.plan.outputs.version }}
+      latest: ${{ steps.plan.outputs.latest }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Only publish commits that are on main
+        id: commit
+        env:
+          DRY_RUN: ${{ inputs.mode == 'dry-run' }}
+        run: |
+          if [ "$DRY_RUN" != "true" ] && ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Releases are only cut from commits on main"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan the release
+        id: plan
+        shell: bash
+        env:
+          MODE: ${{ github.event_name == 'release' && 'tag' || inputs.mode == 'version' && 'version' || 'weekly' }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: python scripts/release_plan.py "$MODE" --tag "$TAG" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/pytest.yml
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+      actions: read
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      publish: true
+      latest: ${{ needs.plan.outputs.latest == 'true' }}
+
+  # Runs after the image exists, so there is never a release without one. A
+  # release made by hand exists already.
+  github-release:
+    needs: [plan, image]
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Tag the released files
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag exists already (re-run)"
+            exit 0
+          fi
+          python scripts/set_version.py "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # main is protected, so a patch release gets its version commit next
+          # to main, reachable through the tag only.
+          if ! git diff --quiet; then
+            git commit --all --message "chore: release $VERSION"
+          fi
+          git tag --annotate "$tag" --message "Release $VERSION"
+          git push origin "refs/tags/$tag"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+        run: |
+          set -euo pipefail
+          args=(--verify-tag --title "v$VERSION" --latest="$LATEST"
+                --generate-notes --notes "Image: \`ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION\`")
+          if [ -n "$PREVIOUS_TAG" ]; then
+            args+=(--notes-start-tag "$PREVIOUS_TAG")
+          fi
+          gh release create "v$VERSION" "${args[@]}"

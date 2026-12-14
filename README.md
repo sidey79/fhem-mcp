@@ -111,6 +111,19 @@ Der Parser ist absichtlich **best-effort**:
 - unterstützt einfache mehrzeilige Einträge per Zeilenfortsetzung mit `\`
 - parst keine komplexen Perl-Strukturen und keine Laufzeit-semantische Auflösung
 
+## Releases
+
+Images werden nur für Releases veröffentlicht. Die verfügbaren Versionen stehen
+unter [Releases](https://github.com/sidey79/fhem-mcp/releases).
+
+- Patch-Releases entstehen wöchentlich (montags), wenn sich seit dem letzten
+  Release imagerelevante Dateien geändert haben. Die Dateien auf `main` nennen
+  die zuletzt per Pull Request gesetzte Version, neuere Patch-Versionen stehen
+  nur in den Releases und am jeweiligen Tag.
+- Das erste Release sowie Minor- und Major-Releases werden von Hand gestartet:
+  Actions → `release` → „Run workflow“ mit Modus `version`.
+- Modus `dry-run` zeigt, was der Wochenlauf tun würde, ohne etwas zu ändern.
+
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image

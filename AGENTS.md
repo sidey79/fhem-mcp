@@ -46,8 +46,9 @@ Preferred stack:
 
 Versioning policy:
 - Use Semantic Versioning (SemVer): `MAJOR.MINOR.PATCH`.
-- Every feature branch must include a version bump before merge.
-- The version source of truth is `pyproject.toml` in `[project].version`.
+- The version source of truth for minor and major versions is `pyproject.toml` in `[project].version`.
+- Patch releases are numbered by the release workflow from the last `vX.Y.Z` tag.
+- Change the version with `python scripts/set_version.py X.Y.Z`, which updates every file that names it.
 
 SemVer bump rules:
 - `PATCH`: bug fixes, refactoring without behavior change, docs-only runtime-neutral updates.
@@ -55,10 +56,14 @@ SemVer bump rules:
 - `MAJOR`: breaking changes in APIs, tool contracts, behavior, or required configuration.
 
 Branch and PR rules:
-- A PR from a feature branch is not complete unless the version is increased according to scope.
+- A PR with `MINOR` or `MAJOR` scope must raise the version before merge.
+- A PR with `PATCH` scope does not change the version.
 - If uncertain between two bump levels, choose the higher one.
 - Do not reuse an already released version.
 
-Release tagging rules:
-- Docker image tags must align with `pyproject.toml` version.
-- `latest` is mutable and only updated from `main` after successful CI.
+Release rules:
+- Only `.github/workflows/release.yml` publishes images. Pushes and pull requests test and build without publishing.
+- A weekly run cuts a patch release if image-relevant files (`Dockerfile`, `.dockerignore`, `pyproject.toml`, `src/`) changed since the last release. It never releases a minor or major version on its own.
+- The first release and every minor or major release are started by hand: run the `release` workflow with mode `version`, or publish a GitHub release whose tag `vX.Y.Z` matches `pyproject.toml`.
+- Docker image tags align with the release version. A published version tag is never overwritten.
+- `latest` is mutable and only moves to the newest release after successful CI.

@@ -1,12 +1,36 @@
 name: pytest-and-publish
 
+# Tests and builds every push and pull request without publishing anything.
+# Images are only pushed when release.yml calls this workflow with publish=true.
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        type: string
+        required: true
+      version:
+        description: Release version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      publish:
+        description: Push the image to GHCR
+        type: boolean
+        default: false
+      latest:
+        description: Also move the latest tag
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: pytest-and-publish-${{ inputs.version || github.ref }}
+  cancel-in-progress: ${{ !inputs.publish }}
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -14,11 +38,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: '3.14'
+
+      - name: Apply release version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python scripts/set_version.py "$VERSION"
 
       - name: Install dependencies
         run: |
@@ -27,6 +60,11 @@ jobs:
 
       - name: Run pytest
         run: pytest -q
+
+      - name: Show what the weekly release run would do (dry run)
+        if: ${{ !inputs.publish }}
+        shell: bash
+        run: python scripts/release_plan.py weekly | tee -a "$GITHUB_STEP_SUMMARY"
 
   docker:
     needs: test
@@ -47,6 +85,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Apply release version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/set_version.py "$VERSION"
 
       - name: Extract project version
         id: version
@@ -70,7 +116,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: inputs.publish
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -83,9 +129,7 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=${{ steps.version.outputs.value }},enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,prefix=sha-
+            type=raw,value=${{ steps.version.outputs.value }}
 
       - name: Build local amd64 image for Trivy scan
         if: matrix.platform == 'linux/amd64'
@@ -162,8 +206,8 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
 
-      - name: Build image (no push on PR/non-main)
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      - name: Build image (no push)
+        if: ${{ !inputs.publish }}
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -171,8 +215,8 @@ jobs:
           push: false
           platforms: ${{ matrix.platform }}
 
-      - name: Build and push by digest (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Build and push by digest (releases only)
+        if: inputs.publish
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -183,14 +227,14 @@ jobs:
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: inputs.publish
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: inputs.publish
         uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
@@ -200,7 +244,7 @@ jobs:
 
   docker-manifest:
     needs: docker
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -208,6 +252,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Download digest artifacts
         uses: actions/download-artifact@v8
@@ -222,18 +268,6 @@ jobs:
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
 
-      - name: Extract project version
-        id: version
-        run: |
-          VERSION=$(python - <<'PY'
-          import tomllib
-          from pathlib import Path
-          pyproject = tomllib.loads(Path("pyproject.toml").read_text())
-          print(pyproject["project"]["version"])
-          PY
-          )
-          echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -244,30 +278,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate Docker metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ steps.image.outputs.name }}
-          tags: |
-            type=raw,value=${{ steps.version.outputs.value }}
-            type=raw,value=latest
-            type=sha,prefix=sha-
-
       - name: Create and push multi-arch manifest
         working-directory: /tmp/digests
         env:
           IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.ref }}
+          LATEST: ${{ inputs.latest }}
+        shell: bash
         run: |
-          SOURCES=""
-          for f in *; do
-            SOURCES="$SOURCES $IMAGE@sha256:$f"
-          done
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $SOURCES
+          set -euo pipefail
 
-      - name: Inspect multi-arch image
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-        run: docker buildx imagetools inspect "$IMAGE:${{ steps.version.outputs.value }}"
+          # A published image is never overwritten. Only a clear "not found"
+          # counts as free; any other registry error stops the release.
+          published() {
+            local output
+            if output=$(docker buildx imagetools inspect "$1" 2>&1); then
+              return 0
+            fi
+            if grep -q 'not found' <<< "$output"; then
+              return 1
+            fi
+            echo "$output" >&2
+            exit 1
+          }
+
+          if published "$IMAGE:$VERSION"; then
+            echo "::error::$IMAGE:$VERSION is already published"
+            exit 1
+          fi
+
+          tags=(-t "$IMAGE:$VERSION")
+          sha_tag="sha-${SOURCE_SHA:0:7}"
+          if ! published "$IMAGE:$sha_tag"; then
+            tags+=(-t "$IMAGE:$sha_tag")
+          fi
+          if [ "$LATEST" = "true" ]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+
+          sources=()
+          for f in *; do
+            sources+=("$IMAGE@sha256:$f")
+          done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
