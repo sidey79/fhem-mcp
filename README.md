@@ -139,7 +139,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:0.12.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:1.0.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -159,7 +159,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:0.12.0",
+        "ghcr.io/sidey79/fhem-mcp:1.0.0",
         "--config-root",
         "/config",
         "mcp-stdio"
@@ -177,7 +177,7 @@ Hinweise:
 
 ### b) Streamable HTTP
 
-> **Breaking Change ab 0.12.0:** Die Bridge prüft den `Host`-Header. Clients,
+> **Breaking Change ab 1.0.0:** Die Bridge prüft den `Host`-Header. Clients,
 > die sie unter einem anderen Namen als `fhem-mcp-http:8000` ansprechen,
 > erhalten `421 Misdirected Request`, bis der Name per `--allowed-host`
 > freigegeben ist. Siehe

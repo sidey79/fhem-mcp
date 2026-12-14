@@ -59,7 +59,7 @@ dieselbe URL eingetragen.
 
 ## Erlaubte Hostnamen
 
-**Breaking Change ab 0.12.0:** `mcp-proxy` prüft bei jeder HTTP-Anfrage den
+**Breaking Change ab 1.0.0:** `mcp-proxy` prüft bei jeder HTTP-Anfrage den
 `Host`-Header. Lauscht die Bridge auf `0.0.0.0`, werden Loopback-Zugriffe
 (z. B. der Healthcheck über `127.0.0.1`) angenommen; jeder andere Name muss mit
 `--allowed-host=<name>:<port>` freigegeben sein. Sonst antwortet die Bridge mit
@@ -114,7 +114,7 @@ Der stdio-Server kann ebenfalls direkt aus GHCR gestartet werden:
 ```bash
 docker run --rm -i \
   -v "$FHEM_CONFIG_PATH:/config:ro" \
-  ghcr.io/sidey79/fhem-mcp:0.12.0 --config-root /config mcp-stdio
+  ghcr.io/sidey79/fhem-mcp:1.0.0 --config-root /config mcp-stdio
 ```
 
 Ein vollständiger Bridge-Smoke-Test wird in CI ausgeführt. Lokal kann er nach
