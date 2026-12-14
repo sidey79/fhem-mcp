@@ -21,9 +21,12 @@ on:
   release:
     types: [published]
 
+# Releases run one after another. Without queue: max a newer run would replace
+# a waiting one and that release would be lost. Dry runs do not wait.
 concurrency:
-  group: release
+  group: ${{ inputs.mode == 'dry-run' && format('release-dry-run-{0}', github.run_id) || 'release' }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -31,12 +34,15 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       publish: ${{ steps.plan.outputs.release == 'true' && inputs.mode != 'dry-run' }}
       version: ${{ steps.plan.outputs.version }}
       latest: ${{ steps.plan.outputs.latest }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
-      sha: ${{ steps.commit.outputs.sha }}
+      sha: ${{ steps.plan.outputs.sha || steps.commit.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -59,13 +65,28 @@ jobs:
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Plan the release
         id: plan
         shell: bash
         env:
           MODE: ${{ github.event_name == 'release' && 'tag' || inputs.mode == 'version' && 'version' || 'weekly' }}
           TAG: ${{ github.event.release.tag_name }}
-        run: python scripts/release_plan.py "$MODE" --tag "$TAG" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prereleases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.prerelease) | .tag_name')
+          python scripts/release_plan.py "$MODE" --tag "$TAG" --prereleases "$prereleases" \
+            --image "ghcr.io/${GITHUB_REPOSITORY,,}" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   image:
     needs: plan
@@ -128,9 +149,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
-          LATEST: ${{ needs.plan.outputs.latest }}
         run: |
           set -euo pipefail
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION exists already (re-run)"
+            exit 0
+          fi
+          # Asked now, not taken from the plan: a re-run may be overtaken.
+          git fetch --tags --force origin
+          prereleases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.prerelease) | .tag_name')
+          LATEST=$(python scripts/release_plan.py latest --version "$VERSION" --prereleases "$prereleases")
           args=(--verify-tag --title "v$VERSION" --latest="$LATEST"
                 --generate-notes --notes "Image: \`ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION\`")
           if [ -n "$PREVIOUS_TAG" ]; then

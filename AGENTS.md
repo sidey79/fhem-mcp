@@ -66,4 +66,5 @@ Release rules:
 - A weekly run cuts a patch release if image-relevant files (`Dockerfile`, `.dockerignore`, `pyproject.toml`, `src/`) changed since the last release. It never releases a minor or major version on its own.
 - The first release and every minor or major release are started by hand: run the `release` workflow with mode `version`, or publish a GitHub release whose tag `vX.Y.Z` matches `pyproject.toml`.
 - Docker image tags align with the release version. A published version tag is never overwritten.
-- `latest` is mutable and only moves to the newest release after successful CI.
+- A release that failed after the image push is finished by the next run, from the commit recorded in the image.
+- `latest` is mutable and only moves to the newest release after successful CI, never to a pre-release.
