@@ -114,7 +114,7 @@ Der Parser ist absichtlich **best-effort**:
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:0.11.2` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:0.12.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -134,7 +134,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:0.11.2",
+        "ghcr.io/sidey79/fhem-mcp:0.12.0",
         "--config-root",
         "/config",
         "mcp-stdio"
@@ -151,6 +151,12 @@ Hinweise:
 - Falls dein Agent in einem Container läuft, muss der Mount-Pfad aus Sicht dieses Agent-Containers gültig sein.
 
 ### b) Streamable HTTP
+
+> **Breaking Change ab 0.12.0:** Die Bridge prüft den `Host`-Header. Clients,
+> die sie unter einem anderen Namen als `fhem-mcp-http:8000` ansprechen,
+> erhalten `421 Misdirected Request`, bis der Name per `--allowed-host`
+> freigegeben ist. Siehe
+> [`docs/streamable-http.md`](docs/streamable-http.md#erlaubte-hostnamen).
 
 Die optionale Bridge stellt denselben stdio-Server im gemeinsamen Docker-Netz
 unter `http://fhem-mcp-http:8000/mcp` als zustandsbehaftetes Streamable HTTP

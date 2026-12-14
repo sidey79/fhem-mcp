@@ -57,6 +57,37 @@ URL `http://fhem-mcp-http:8000/mcp` angelegt.
 Im n8n **MCP Client Tool** wird als Transport **Streamable HTTP** gewählt und
 dieselbe URL eingetragen.
 
+## Erlaubte Hostnamen
+
+**Breaking Change ab 0.12.0:** `mcp-proxy` prüft bei jeder HTTP-Anfrage den
+`Host`-Header. Lauscht die Bridge auf `0.0.0.0`, werden Loopback-Zugriffe
+(z. B. der Healthcheck über `127.0.0.1`) angenommen; jeder andere Name muss mit
+`--allowed-host=<name>:<port>` freigegeben sein. Sonst antwortet die Bridge mit
+`421 Misdirected Request`.
+
+Die mitgelieferte `compose.yaml` gibt `fhem-mcp-http:8000` frei. Wer den
+Service umbenennt oder ihn über einen Netzwerk-Alias, eine IP-Adresse oder
+einen Reverse-Proxy anspricht, muss die Option für jeden dieser Namen
+ergänzen. Sie steht vor dem `--`:
+
+```yaml
+command:
+  - --host=0.0.0.0
+  - --port=8000
+  - --allowed-host=fhem-mcp-http:8000
+  - --allowed-host=fhem-mcp:8000
+  - --no-stateless
+  - --
+  - fhem-mcp
+```
+
+Der Healthcheck bleibt auch bei einem fehlenden Namen grün. Prüfe deshalb aus
+einem zweiten Container im selben Netz, dass `http://<name>:8000/status`
+antwortet.
+
+Beim Update eines eigenen Deployments ändere Image und Option gemeinsam:
+Images bis 0.11.2 kennen `--allowed-host` nicht und starten damit nicht.
+
 ## Sicherheitsgrenze
 
 Die Mitgliedschaft im Docker-Netz `fhem-mcp` ist die Vertrauensgrenze. Die
@@ -83,7 +114,7 @@ Der stdio-Server kann ebenfalls direkt aus GHCR gestartet werden:
 ```bash
 docker run --rm -i \
   -v "$FHEM_CONFIG_PATH:/config:ro" \
-  ghcr.io/sidey79/fhem-mcp:0.11.2 --config-root /config mcp-stdio
+  ghcr.io/sidey79/fhem-mcp:0.12.0 --config-root /config mcp-stdio
 ```
 
 Ein vollständiger Bridge-Smoke-Test wird in CI ausgeführt. Lokal kann er nach

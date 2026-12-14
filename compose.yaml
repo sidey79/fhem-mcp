@@ -1,6 +1,6 @@
 services:
   fhem-mcp-http:
-    image: ghcr.io/sidey79/fhem-mcp:0.11.2
+    image: ghcr.io/sidey79/fhem-mcp:0.12.0
     entrypoint:
       - mcp-proxy
     command:
