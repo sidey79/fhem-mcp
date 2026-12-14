@@ -10,13 +10,14 @@
       "automerge": true
     },
     {
-      "matchManagers": ["pep621"],
-      "bumpVersion": "patch"
+      "description": "Pin base images so that a rebuilt upstream tag shows up as a change and gets released",
+      "matchManagers": ["dockerfile"],
+      "pinDigests": true
     },
     {
-      "matchManagers": ["dockerfile"],
-      "matchPackageNames": ["python"],
-      "addLabels": ["bump-project-version"]
+      "description": "The release workflow owns the version of this project's own image",
+      "matchPackageNames": ["ghcr.io/sidey79/fhem-mcp"],
+      "enabled": false
     }
   ]
 }

@@ -111,6 +111,31 @@ Der Parser ist absichtlich **best-effort**:
 - unterstützt einfache mehrzeilige Einträge per Zeilenfortsetzung mit `\`
 - parst keine komplexen Perl-Strukturen und keine Laufzeit-semantische Auflösung
 
+## Releases
+
+Images werden nur für Releases veröffentlicht. Die verfügbaren Versionen stehen
+unter [Releases](https://github.com/sidey79/fhem-mcp/releases).
+
+- Patch-Releases entstehen wöchentlich (montags), wenn sich seit dem letzten
+  Release imagerelevante Dateien geändert haben. Die Dateien auf `main` nennen
+  die zuletzt per Pull Request gesetzte Version, neuere Patch-Versionen stehen
+  nur in den Releases und am jeweiligen Tag.
+- Das erste Release sowie Minor- und Major-Releases werden von Hand gestartet:
+  Actions → `release` → „Run workflow“ mit Modus `version`.
+- Modus `dry-run` zeigt, was der Wochenlauf tun würde, ohne etwas zu ändern.
+- Ein Pre-Release auf GitHub erhält ein Image mit seiner Versionsnummer,
+  verschiebt aber `latest` nicht und zählt nicht als letztes Release.
+
+### Abgebrochene Releases
+
+Bricht ein Release nach dem Image-Push ab, führt der nächste Lauf (oder „Re-run
+failed jobs“) es aus demselben Commit zu Ende. Ein veröffentlichtes Image wird
+dabei nicht überschrieben. Meldet der Lauf ein vorhandenes Image „without a
+recorded commit“, stammt es nicht aus diesem Workflow: Dann den Commit, aus dem
+es gebaut wurde, als `vX.Y.Z` taggen und das Tag pushen, oder eine neue Version
+setzen. Das gilt für `0.11.2`; das erste Release braucht also eine neuere Version
+oder das Tag `v0.11.2` von Hand.
+
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
