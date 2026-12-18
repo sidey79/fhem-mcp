@@ -1469,7 +1469,7 @@ def test_set_live_attr_http_sends_attr_command_and_previous_value() -> None:
 
 def test_delete_live_attr_http_sends_deleteattr_command() -> None:
     server = _attr_server()
-    with patch.object(server, "get_live_device_http", side_effect=RuntimeError("down")), \
+    with patch.object(server, "get_live_device_http", side_effect=OSError("down")), \
             patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
         result = server.delete_live_attr_http("lamp", "room", fwcsrf="token")
     assert result["action"] == "delete"
@@ -1528,6 +1528,25 @@ def test_set_live_attr_http_escapes_semicolons_in_perl_values() -> None:
     assert "%3B%3B" in url and "%3B%3B%3B" not in url
 
 
+def test_set_live_attr_http_doubles_every_semicolon_in_edge_cases() -> None:
+    server = _attr_server()
+    cases = (
+        ("a;", "a%3B%3B&"),
+        (";", "%3B%3B&"),
+        (";a", "%3B%3Ba&"),
+        ("a;;b", "a%3B%3B%3B%3Bb&"),
+        ("{", "%7B&"),
+        ("$", "%24&"),
+        ("{ $x; }", "%7B+%24x%3B%3B+%7D&"),
+    )
+    for value, tail in cases:
+        with patch.object(server, "get_live_device_http", return_value=None), \
+                patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+            result = server.set_live_attr_http("lamp", "notify", value, fwcsrf="t")
+        assert result["value"] == value
+        assert f"cmd=attr+%5Elamp%24+notify+{tail}" in request.call_args.args[0]
+
+
 def test_live_attr_commands_pin_the_device_with_an_anchored_devspec() -> None:
     server = _attr_server()
     cases = (("lamp", "%5Elamp%24"), ("light.1", "%5Elight%5C.1%24"), ("-a", "%5E-a%24"))
@@ -1555,7 +1574,45 @@ def test_live_attr_previous_state_distinguishes_set_unset_and_unknown() -> None:
             assert server._read_live_attribute_value(
                 "lamp", "room", "t", 5.0, None, None, None, None
             ) == expected
-    with patch.object(server, "get_live_device_http", side_effect=RuntimeError("denied")):
-        assert server._read_live_attribute_value(
-            "lamp", "room", "t", 5.0, None, None, None, None
-        ) == ("unknown", None)
+    for error in (OSError("denied"), TimeoutError("slow"), ValueError("bad json")):
+        with patch.object(server, "get_live_device_http", side_effect=error):
+            assert server._read_live_attribute_value(
+                "lamp", "room", "t", 5.0, None, None, None, None
+            ) == ("unknown", None)
+
+
+def test_live_attr_read_does_not_swallow_programming_errors() -> None:
+    server = _attr_server()
+    with patch.object(server, "get_live_device_http", side_effect=RuntimeError("bug")):
+        try:
+            server._read_live_attribute_value("lamp", "room", "t", 5.0, None, None, None, None)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Expected RuntimeError to propagate")
+
+
+def test_live_attr_read_shares_the_timeout_budget_with_the_token_fetch() -> None:
+    server = _attr_server()
+    seen = []
+
+    def fake_read(*args):
+        seen.append(args[3])
+        return "unknown", None
+
+    clock = iter([100.0, 102.0])  # token fetch took 2s of a 5s budget
+    with patch("fhem_mcp.server.monotonic", side_effect=lambda: next(clock)), \
+            patch.object(server, "_fetch_fwcsrf_http_no_redirects", return_value="t"), \
+            patch.object(server, "_read_live_attribute_value", side_effect=fake_read), \
+            patch.object(server, "_http_get_text_no_redirects", return_value=""):
+        server.set_live_attr_http("lamp", "room", "x", timeout_seconds=5.0)
+    assert seen == [3.0]
+
+    clock = iter([100.0, 106.0])  # budget exhausted: no read at all
+    with patch("fhem_mcp.server.monotonic", side_effect=lambda: next(clock)), \
+            patch.object(server, "_fetch_fwcsrf_http_no_redirects", return_value="t"), \
+            patch.object(server, "_read_live_attribute_value") as read, \
+            patch.object(server, "_http_get_text_no_redirects", return_value=""):
+        result = server.set_live_attr_http("lamp", "room", "x", timeout_seconds=5.0)
+    read.assert_not_called()
+    assert result["previous_state"] == "unknown"

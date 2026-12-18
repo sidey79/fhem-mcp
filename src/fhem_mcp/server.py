@@ -1162,12 +1162,19 @@ class FhemMcpServer:
             raise ValueError("username and password must be provided together")
 
         ssl_context = self._build_tls_context(ca_file, ca_path)
+        started = monotonic()
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
-        previous_state, previous = self._read_live_attribute_value(
-            device, attribute, token, timeout_seconds, username, password, ca_file, ca_path
-        )
+        # The optional read of the previous value shares one budget with the
+        # token fetch, so it can never double the caller's timeout.
+        read_budget = timeout_seconds - (monotonic() - started)
+        if read_budget > 0:
+            previous_state, previous = self._read_live_attribute_value(
+                device, attribute, token, read_budget, username, password, ca_file, ca_path
+            )
+        else:
+            previous_state, previous = "unknown", None
         query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
         if token:
             query_parts.append(f"fwcsrf={quote_plus(token)}")
@@ -1206,7 +1213,9 @@ class FhemMcpServer:
             snapshot = self.get_live_device_http(
                 None, device, token, timeout_seconds, username, password, ca_file, ca_path
             )
-        except Exception:
+        except (OSError, ValueError):
+            # Network/HTTP/timeout failures (URLError, HTTPError, TimeoutError
+            # are OSError) and unparsable responses. Programming errors surface.
             return "unknown", None
         if not snapshot:
             return "unknown", None
