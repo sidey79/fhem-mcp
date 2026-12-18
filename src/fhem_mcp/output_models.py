@@ -91,5 +91,6 @@ class LiveAttrResultDto(OutputModel):
     attribute_name: str
     action: str
     value: str | None
+    previous_state: str
     previous_value: str | None
     response: str

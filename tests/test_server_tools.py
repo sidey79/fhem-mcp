@@ -1461,9 +1461,10 @@ def test_set_live_attr_http_sends_attr_command_and_previous_value() -> None:
         result = server.set_live_attr_http("lamp", "room", "  Living Room  ", fwcsrf="token")
     assert result == {
         "device_name": "lamp", "attribute_name": "room", "action": "set",
-        "value": "Living Room", "previous_value": "Kitchen", "response": "",
+        "value": "Living Room", "previous_state": "set", "previous_value": "Kitchen",
+        "response": "",
     }
-    assert "cmd=attr+lamp+room+Living+Room&XHR=1&fwcsrf=token" in request.call_args.args[0]
+    assert "cmd=attr+%5Elamp%24+room+Living+Room&XHR=1&fwcsrf=token" in request.call_args.args[0]
 
 
 def test_delete_live_attr_http_sends_deleteattr_command() -> None:
@@ -1473,7 +1474,8 @@ def test_delete_live_attr_http_sends_deleteattr_command() -> None:
         result = server.delete_live_attr_http("lamp", "room", fwcsrf="token")
     assert result["action"] == "delete"
     assert result["value"] is None and result["previous_value"] is None
-    assert "cmd=deleteattr+lamp+room&XHR=1&fwcsrf=token" in request.call_args.args[0]
+    assert result["previous_state"] == "unknown"
+    assert "cmd=deleteattr+%5Elamp%24+room&XHR=1&fwcsrf=token" in request.call_args.args[0]
 
 
 def test_live_attr_tools_follow_enable_set_before_network() -> None:
@@ -1522,5 +1524,38 @@ def test_set_live_attr_http_escapes_semicolons_in_perl_values() -> None:
         result = server.set_live_attr_http("lamp", "notify", code, fwcsrf="token")
     assert result["value"] == code
     url = request.call_args.args[0]
-    assert "cmd=attr+lamp+notify+%7B+Log+1%2C+%27a%27%3B%3B+fhem%28%27set+lamp+on%27%29+%7D&" in url
+    assert "cmd=attr+%5Elamp%24+notify+%7B+Log+1%2C+%27a%27%3B%3B+fhem%28%27set+lamp+on%27%29+%7D&" in url
     assert "%3B%3B" in url and "%3B%3B%3B" not in url
+
+
+def test_live_attr_commands_pin_the_device_with_an_anchored_devspec() -> None:
+    server = _attr_server()
+    cases = (("lamp", "%5Elamp%24"), ("light.1", "%5Elight%5C.1%24"), ("-a", "%5E-a%24"))
+    for device, encoded in cases:
+        with patch.object(server, "get_live_device_http", return_value=None), \
+                patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+            server.set_live_attr_http(device, "room", "x", fwcsrf="t")
+            server.delete_live_attr_http(device, "room", fwcsrf="t")
+        urls = [call.args[0] for call in request.call_args_list]
+        assert f"cmd=attr+{encoded}+room+x&" in urls[0]
+        assert f"cmd=deleteattr+{encoded}+room&" in urls[1]
+
+
+def test_live_attr_previous_state_distinguishes_set_unset_and_unknown() -> None:
+    server = _attr_server()
+    cases = (
+        ({"attributes": {"room": "Kitchen"}}, ("set", "Kitchen")),
+        ({"attributes": {"group": "g"}}, ("unset", None)),
+        ({"attributes": {"room": 5}}, ("unknown", None)),
+        ({"attributes": None}, ("unknown", None)),
+        (None, ("unknown", None)),
+    )
+    for snapshot, expected in cases:
+        with patch.object(server, "get_live_device_http", return_value=snapshot):
+            assert server._read_live_attribute_value(
+                "lamp", "room", "t", 5.0, None, None, None, None
+            ) == expected
+    with patch.object(server, "get_live_device_http", side_effect=RuntimeError("denied")):
+        assert server._read_live_attribute_value(
+            "lamp", "room", "t", 5.0, None, None, None, None
+        ) == ("unknown", None)

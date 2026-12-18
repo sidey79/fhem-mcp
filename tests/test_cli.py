@@ -173,3 +173,26 @@ def test_live_attr_cli_arguments() -> None:
     ])
     assert (set_args.device_name, set_args.attribute_name, set_args.value) == ("lamp", "room", "Living Room")
     assert (del_args.device_name, del_args.attribute_name) == ("lamp", "room")
+
+
+def test_live_attr_cli_dispatch_argument_order() -> None:
+    common = ["--config-root", "tests/fixtures", "--enable-set",
+              "--active-runtime-base-url", "https://zeus:8088/fhem"]
+    options = ["--fwcsrf", "tok", "--timeout-seconds", "2.5", "--username", "u",
+               "--password", "p", "--ca-file", "/ca.pem", "--ca-path", "/cas"]
+    with patch("sys.argv", ["fhem-mcp", *common, "set_live_attr_http", "lamp", "room",
+                            "Living Room", *options]), \
+            patch("fhem_mcp.__main__.FhemMcpServer") as server_class:
+        server_class.return_value.set_live_attr_http.return_value = {}
+        main()
+    server_class.return_value.set_live_attr_http.assert_called_once_with(
+        "lamp", "room", "Living Room", "tok", 2.5, "u", "p", "/ca.pem", "/cas"
+    )
+    with patch("sys.argv", ["fhem-mcp", *common, "delete_live_attr_http", "lamp", "room",
+                            *options]), \
+            patch("fhem_mcp.__main__.FhemMcpServer") as server_class:
+        server_class.return_value.delete_live_attr_http.return_value = {}
+        main()
+    server_class.return_value.delete_live_attr_http.assert_called_once_with(
+        "lamp", "room", "tok", 2.5, "u", "p", "/ca.pem", "/cas"
+    )

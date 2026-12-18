@@ -1115,7 +1115,8 @@ class FhemMcpServer:
             base_url, target_device, target_attr, "set", target_value,
             # FHEM splits command lines at ";" and reads ";;" as a literal ";",
             # so every ";" of the (e.g. Perl) value is doubled to stay one command.
-            f"attr {target_device} {target_attr} {target_value.replace(';', ';;')}",
+            f"attr {self._anchored_devspec(target_device)} {target_attr} "
+            f"{target_value.replace(';', ';;')}",
             fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
         )
 
@@ -1136,7 +1137,7 @@ class FhemMcpServer:
         target_attr = self._validate_live_attribute_name(attribute_name)
         return self._run_live_attr_command(
             base_url, target_device, target_attr, "delete", None,
-            f"deleteattr {target_device} {target_attr}",
+            f"deleteattr {self._anchored_devspec(target_device)} {target_attr}",
             fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
         )
 
@@ -1164,7 +1165,7 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
-        previous = self._read_live_attribute_value(
+        previous_state, previous = self._read_live_attribute_value(
             device, attribute, token, timeout_seconds, username, password, ca_file, ca_path
         )
         query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
@@ -1179,6 +1180,7 @@ class FhemMcpServer:
             attribute_name=attribute,
             action=action,
             value=value,
+            previous_state=previous_state,
             previous_value=previous,
             response=response,
         ).model_dump()
@@ -1193,21 +1195,39 @@ class FhemMcpServer:
         password: str | None,
         ca_file: str | None,
         ca_path: str | None,
-    ) -> str | None:
-        """Best effort: current value so a change can be reverted; None if unknown."""
+    ) -> tuple[str, str | None]:
+        """Best effort read of the current value so a change can be reverted.
+
+        Returns ``("set", value)``, ``("unset", None)`` when the device exists
+        without that attribute, or ``("unknown", None)`` when it could not be
+        read (no read permission, device not found, unexpected response).
+        """
         try:
             snapshot = self.get_live_device_http(
                 None, device, token, timeout_seconds, username, password, ca_file, ca_path
             )
         except Exception:
-            return None
+            return "unknown", None
         if not snapshot:
-            return None
+            return "unknown", None
         attributes = snapshot.get("attributes")
         if not isinstance(attributes, dict):
-            return None
-        found = attributes.get(attribute)
-        return found if isinstance(found, str) else None
+            return "unknown", None
+        if attribute not in attributes:
+            return "unset", None
+        found = attributes[attribute]
+        return ("set", found) if isinstance(found, str) else ("unknown", None)
+
+    @staticmethod
+    def _anchored_devspec(device: str) -> str:
+        """Exact-match devspec ``^name$``.
+
+        FHEM reads the first argument of ``attr``/``deleteattr`` as a devspec: an
+        unanchored ``.`` would match several devices and a leading ``-`` would be
+        taken as a flag (``-a``/``-r``). Anchoring (and escaping ``.``) pins the
+        command to exactly the named device.
+        """
+        return "^" + device.replace(".", "\\.") + "$"
 
     @staticmethod
     def _validate_live_attribute_name(attribute_name: str) -> str:
