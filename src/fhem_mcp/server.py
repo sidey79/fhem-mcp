@@ -20,7 +20,7 @@ from typing import Literal
 
 from .models import FhemAttribute, FhemDevice, FhemEvent
 from .output_mapper import device_to_compact, rows_to_table
-from .output_models import LiveGetResultDto, LiveSetResultDto, RawLogPageDto, ResponseMetaDto
+from .output_models import LiveAttrResultDto, LiveGetResultDto, LiveSetResultDto, RawLogPageDto, ResponseMetaDto
 from .parser import FhemConfigParser, IncludeDirective
 
 
@@ -1093,6 +1093,168 @@ class FhemMcpServer:
             set_parameters=parameters,
             response=response,
         ).model_dump()
+
+    def set_live_attr_http(
+        self,
+        device_name: str,
+        attribute_name: str,
+        value: str,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        """Set or change one attribute of one live device (FHEM ``attr``)."""
+        base_url = self._active_runtime_url("SET", self.enable_set)
+        target_device = self._validate_live_device_name(device_name)
+        target_attr = self._validate_live_attribute_name(attribute_name)
+        target_value = self._validate_live_attribute_value(value)
+        return self._run_live_attr_command(
+            base_url, target_device, target_attr, "set", target_value,
+            # FHEM splits command lines at ";" and reads ";;" as a literal ";",
+            # so every ";" of the (e.g. Perl) value is doubled to stay one command.
+            f"attr {self._anchored_devspec(target_device)} {target_attr} "
+            f"{target_value.replace(';', ';;')}",
+            fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
+        )
+
+    def delete_live_attr_http(
+        self,
+        device_name: str,
+        attribute_name: str,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        """Remove one attribute of one live device (FHEM ``deleteattr``)."""
+        base_url = self._active_runtime_url("SET", self.enable_set)
+        target_device = self._validate_live_device_name(device_name)
+        target_attr = self._validate_live_attribute_name(attribute_name)
+        return self._run_live_attr_command(
+            base_url, target_device, target_attr, "delete", None,
+            f"deleteattr {self._anchored_devspec(target_device)} {target_attr}",
+            fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
+        )
+
+    def _run_live_attr_command(
+        self,
+        base_url: str,
+        device: str,
+        attribute: str,
+        action: str,
+        value: str | None,
+        command: str,
+        fwcsrf: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ca_file: str | None,
+        ca_path: str | None,
+    ) -> dict[str, object]:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be > 0")
+        if (username is None) != (password is None):
+            raise ValueError("username and password must be provided together")
+
+        ssl_context = self._build_tls_context(ca_file, ca_path)
+        started = monotonic()
+        token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
+            base_url, timeout_seconds, username, password, ssl_context
+        )
+        # The optional read of the previous value shares one budget with the
+        # token fetch, so it can never double the caller's timeout.
+        read_budget = timeout_seconds - (monotonic() - started)
+        if read_budget > 0:
+            previous_state, previous = self._read_live_attribute_value(
+                device, attribute, token, read_budget, username, password, ca_file, ca_path
+            )
+        else:
+            previous_state, previous = "unknown", None
+        query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
+        if token:
+            query_parts.append(f"fwcsrf={quote_plus(token)}")
+        request_url = self._build_live_request(base_url, query_parts)
+        response = self._http_get_text_no_redirects(
+            request_url, timeout_seconds, username, password, ssl_context
+        )
+        return LiveAttrResultDto(
+            device_name=device,
+            attribute_name=attribute,
+            action=action,
+            value=value,
+            previous_state=previous_state,
+            previous_value=previous,
+            response=response,
+        ).model_dump()
+
+    def _read_live_attribute_value(
+        self,
+        device: str,
+        attribute: str,
+        token: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ca_file: str | None,
+        ca_path: str | None,
+    ) -> tuple[str, str | None]:
+        """Best effort read of the current value so a change can be reverted.
+
+        Returns ``("set", value)``, ``("unset", None)`` when the device exists
+        without that attribute, or ``("unknown", None)`` when it could not be
+        read (no read permission, device not found, unexpected response).
+        """
+        try:
+            snapshot = self.get_live_device_http(
+                None, device, token, timeout_seconds, username, password, ca_file, ca_path
+            )
+        except (OSError, ValueError):
+            # Network/HTTP/timeout failures (URLError, HTTPError, TimeoutError
+            # are OSError) and unparsable responses. Programming errors surface.
+            return "unknown", None
+        if not snapshot:
+            return "unknown", None
+        attributes = snapshot.get("attributes")
+        if not isinstance(attributes, dict):
+            return "unknown", None
+        if attribute not in attributes:
+            return "unset", None
+        found = attributes[attribute]
+        return ("set", found) if isinstance(found, str) else ("unknown", None)
+
+    @staticmethod
+    def _anchored_devspec(device: str) -> str:
+        """Exact-match devspec ``^name$``.
+
+        FHEM reads the first argument of ``attr``/``deleteattr`` as a devspec: an
+        unanchored ``.`` would match several devices and a leading ``-`` would be
+        taken as a flag (``-a``/``-r``). Anchoring (and escaping ``.``) pins the
+        command to exactly the named device.
+        """
+        return "^" + device.replace(".", "\\.") + "$"
+
+    @staticmethod
+    def _validate_live_attribute_name(attribute_name: str) -> str:
+        candidate = attribute_name.strip()
+        if not candidate:
+            raise ValueError("attribute_name must not be empty")
+        if re.fullmatch(r"[A-Za-z0-9_.:-]+", candidate) is None:
+            raise ValueError("attribute_name must be a literal FHEM attribute name")
+        return candidate
+
+    @staticmethod
+    def _validate_live_attribute_value(value: str) -> str:
+        candidate = value.strip()
+        if not candidate:
+            raise ValueError("value must not be empty; use delete_live_attr_http to remove")
+        if any(unicodedata.category(ch).startswith("C") for ch in candidate):
+            raise ValueError("value contains unsupported control characters")
+        return candidate
 
     def _active_runtime_url(self, command: str, enabled: bool) -> str:
         if not enabled:

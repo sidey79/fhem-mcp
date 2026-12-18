@@ -29,7 +29,7 @@ Nicht enthalten:
 - Separate State-/Readings-Komfort-Tools
 - Patch-Proposal/Preview/Validation
 - Produktionsänderungen an FHEM
-- Freie FHEM-Befehle wie `delete`, `shutdown`, `rereadcfg`, `define` oder `attr`
+- Freie FHEM-Befehle wie `delete`, `shutdown`, `rereadcfg`, `define` oder ein freier `attr`-Aufruf (erlaubt sind nur die festen Formen von `set_live_attr_http` und `delete_live_attr_http`)
 - Vollständige FHEM-kompatible Parser-Reimplementierung
 
 ## Implementierte MCP-Server-Funktionen
@@ -44,6 +44,8 @@ Nicht enthalten:
 | `observe_live_events_http(base_url?, duration_seconds?, event_monitor_filter?, device_regex?, event_regex?, max_events?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Beobachtet den FHEMWEB Event Monitor read-only für eine begrenzte Zeit per HTTP-Longpoll (`inform=type=raw;filter=...;fmt=JSON`), nutzt einen Raw-Event-Regex (`TYPE=<type>` wird übersetzt) und liefert Events plus Zusammenfassung. | `{"event_count":2,"summary":{"devices":{"lamp":2}}}` |
 | `get_live_device_http(base_url?, device_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest genau ein aktives Gerät read-only per FHEM-HTTP (`cmd=jsonlist2 <device_name>`). Freie `devspec`-Ausdrücke und FHEM-Befehle sind nicht erlaubt. | `{"name":"lamp","internals":{"TYPE":"dummy"},"attributes":{"room":"Living"},"readings":{"state":{"value":"on","time":"2026-07-15 12:00:00"}},"possible_sets":"off on","possible_attributes":"room alias"}` |
 | `run_live_get_http(device_name, get_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-get` einen gerätespezifischen FHEM-GET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"Weather","get_option":"forecast","get_parameters":"forecast tomorrow","response":"sunny"}` |
+| `set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Setzt oder ändert bei globalem `--enable-set` ein Attribut eines Geräts (`attr`); liefert `previous_state` (`set`/`unset`/`unknown`) und `previous_value` (best effort, braucht Leserecht `jsonlist2`). | `{"device_name":"lamp","attribute_name":"room","action":"set","value":"Kitchen","previous_state":"unset","previous_value":null,"response":""}` |
+| `delete_live_attr_http(device_name, attribute_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Entfernt bei globalem `--enable-set` ein Attribut eines Geräts (`deleteattr`). | `{"device_name":"lamp","attribute_name":"room","action":"delete","value":null,"previous_state":"set","previous_value":"Kitchen","response":""}` |
 | `run_live_set_http(device_name, set_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-set` einen gerätespezifischen FHEM-SET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"lamp","set_option":"on","set_parameters":"on","response":""}` |
 | `list_devices(relative_path)` | Listet Geräte aus Entry-Config inkl. Includes mit Typ und Source-Position. | `[{"name":"lamp","device_type":"dummy","source_file":".../fhem.cfg","source_line":2}]` |
 | `get_device(relative_path, device_name)` | Liefert ein Gerät mit `define`-Details und allen zugehörigen `attr`-Einträgen. | `{"name":"lamp","device_type":"dummy","attributes":[...]} ` |
@@ -139,7 +141,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:1.0.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:1.1.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -159,7 +161,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:1.0.0",
+        "ghcr.io/sidey79/fhem-mcp:1.1.0",
         "--config-root",
         "/config",
         "mcp-stdio"

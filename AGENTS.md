@@ -28,7 +28,9 @@ Phase 2 active runtime scope (explicit opt-in extension):
 - active-runtime CSRF and command requests must reject HTTP redirects
 - FHEM `allowed` is the authoritative device/command authorization layer after enablement
 - only literal device names and validated device-specific parameters are accepted
-- no arbitrary FHEM command execution, `devspec`, `delete`, `shutdown`, `rereadcfg`, `define`, or `attr` pass-through
+- attribute set/change/delete over HTTP (`set_live_attr_http`, `delete_live_attr_http`) is part of the SET command family and enabled by `--enable-set` (no separate switch)
+- only literal device and attribute names and validated values are accepted; the server builds only `attr <device> <name> <value>` and `deleteattr <device> <name>`
+- no arbitrary FHEM command execution, `devspec`, `delete`, `shutdown`, `rereadcfg`, `define`, or free `attr` pass-through
 
 Safety:
 - no uncontrolled shell execution

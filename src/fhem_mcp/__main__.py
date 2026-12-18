@@ -116,6 +116,33 @@ def _build_parser() -> argparse.ArgumentParser:
     live_set.add_argument("--ca-file", default=None, help="Optional CA bundle file for HTTPS verification")
     live_set.add_argument("--ca-path", default=None, help="Optional CA directory for HTTPS verification")
 
+    live_attr_set = sub.add_parser(
+        "set_live_attr_http",
+        help="Phase 2: set or change one device attribute when SET is globally enabled",
+    )
+    live_attr_set.add_argument("device_name", help="Literal FHEM device name")
+    live_attr_set.add_argument("attribute_name", help="Literal FHEM attribute name")
+    live_attr_set.add_argument("value", help="New attribute value")
+    live_attr_set.add_argument("--fwcsrf", default=None, help="Optional FHEM CSRF token (otherwise fetched dynamically)")
+    live_attr_set.add_argument("--timeout-seconds", type=float, default=5.0, help="HTTP timeout in seconds")
+    live_attr_set.add_argument("--username", default=None, help="Optional basic auth username")
+    live_attr_set.add_argument("--password", default=None, help="Optional basic auth password")
+    live_attr_set.add_argument("--ca-file", default=None, help="Optional CA bundle file for HTTPS verification")
+    live_attr_set.add_argument("--ca-path", default=None, help="Optional CA directory for HTTPS verification")
+
+    live_attr_del = sub.add_parser(
+        "delete_live_attr_http",
+        help="Phase 2: remove one device attribute when SET is globally enabled",
+    )
+    live_attr_del.add_argument("device_name", help="Literal FHEM device name")
+    live_attr_del.add_argument("attribute_name", help="Literal FHEM attribute name")
+    live_attr_del.add_argument("--fwcsrf", default=None, help="Optional FHEM CSRF token (otherwise fetched dynamically)")
+    live_attr_del.add_argument("--timeout-seconds", type=float, default=5.0, help="HTTP timeout in seconds")
+    live_attr_del.add_argument("--username", default=None, help="Optional basic auth username")
+    live_attr_del.add_argument("--password", default=None, help="Optional basic auth password")
+    live_attr_del.add_argument("--ca-file", default=None, help="Optional CA bundle file for HTTPS verification")
+    live_attr_del.add_argument("--ca-path", default=None, help="Optional CA directory for HTTPS verification")
+
     observe_events = sub.add_parser("observe_live_events_http", help="Observe FHEMWEB Event Monitor via bounded HTTP raw event longpoll")
     observe_events.add_argument("base_url", help="FHEM web endpoint, e.g. http://127.0.0.1:8083/fhem")
     observe_events.add_argument("--duration-seconds", type=int, default=10, help="Observation duration, 1-60 seconds")
@@ -273,6 +300,29 @@ def main() -> None:
         result = server.run_live_set_http(
             args.device_name,
             args.set_parameters,
+            args.fwcsrf,
+            args.timeout_seconds,
+            args.username,
+            args.password,
+            args.ca_file,
+            args.ca_path,
+        )
+    elif args.command == "set_live_attr_http":
+        result = server.set_live_attr_http(
+            args.device_name,
+            args.attribute_name,
+            args.value,
+            args.fwcsrf,
+            args.timeout_seconds,
+            args.username,
+            args.password,
+            args.ca_file,
+            args.ca_path,
+        )
+    elif args.command == "delete_live_attr_http":
+        result = server.delete_live_attr_http(
+            args.device_name,
+            args.attribute_name,
             args.fwcsrf,
             args.timeout_seconds,
             args.username,
