@@ -84,3 +84,12 @@ class LiveSetResultDto(OutputModel):
     set_option: str
     set_parameters: str
     response: str
+
+
+class LiveAttrResultDto(OutputModel):
+    device_name: str
+    attribute_name: str
+    action: str
+    value: str | None
+    previous_value: str | None
+    response: str

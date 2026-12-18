@@ -538,3 +538,36 @@ def test_redact_secrets_masks_credential_fields() -> None:
     assert "alice" not in redacted
     assert "tok" not in redacted
     assert redacted.count('"***"') == 3
+
+
+def test_live_attr_tool_roundtrip_and_strict_schema() -> None:
+    server = StdioMcpServer(
+        config_root=Path("tests/fixtures"), enable_set=True,
+        active_runtime_base_url="https://zeus:8088/fhem",
+    )
+    expected = {
+        "device_name": "lamp", "attribute_name": "room", "action": "set",
+        "value": "Kitchen", "previous_value": None, "response": "",
+    }
+    server.backend.set_live_attr_http = lambda *args, **kwargs: expected
+    server.backend.delete_live_attr_http = lambda *args, **kwargs: {**expected, "action": "delete", "value": None}
+    requests = [
+        {"jsonrpc": "2.0", "id": 95, "method": "tools/call", "params": {
+            "name": "set_live_attr_http", "arguments": {
+                "device_name": "lamp", "attribute_name": "room", "value": "Kitchen"}}},
+        {"jsonrpc": "2.0", "id": 96, "method": "tools/call", "params": {
+            "name": "delete_live_attr_http", "arguments": {
+                "device_name": "lamp", "attribute_name": "room"}}},
+    ]
+    inp = io.StringIO("".join(json.dumps(item) + "\n" for item in requests))
+    out = io.StringIO()
+    server.run(inp, out)
+    responses = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert json.loads(responses[0]["result"]["content"][0]["text"]) == expected
+    assert json.loads(responses[1]["result"]["content"][0]["text"])["action"] == "delete"
+
+    tools = {tool["name"]: tool["inputSchema"] for tool in server._tools()}
+    for name, required in (("set_live_attr_http", {"attribute_name", "value"}), ("delete_live_attr_http", {"attribute_name"})):
+        assert tools[name]["additionalProperties"] is False
+        assert ({"device_name"} | required).issubset(tools[name]["required"])
+        assert "base_url" not in tools[name]["properties"]

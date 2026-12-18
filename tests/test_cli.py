@@ -157,3 +157,19 @@ def test_live_get_and_set_cli_enable_switches() -> None:
     assert set_args.enable_set is True and set_args.enable_get is False
     assert set_args.set_parameters == "on"
     assert defaults.enable_get is False and defaults.enable_set is False
+
+
+def test_live_attr_cli_arguments() -> None:
+    parser = _build_parser()
+    set_args = parser.parse_args([
+        "--config-root", "tests/fixtures", "--enable-set",
+        "--active-runtime-base-url", "https://zeus:8088/fhem",
+        "set_live_attr_http", "lamp", "room", "Living Room",
+    ])
+    del_args = parser.parse_args([
+        "--config-root", "tests/fixtures", "--enable-set",
+        "--active-runtime-base-url", "https://zeus:8088/fhem",
+        "delete_live_attr_http", "lamp", "room",
+    ])
+    assert (set_args.device_name, set_args.attribute_name, set_args.value) == ("lamp", "room", "Living Room")
+    assert (del_args.device_name, del_args.attribute_name) == ("lamp", "room")

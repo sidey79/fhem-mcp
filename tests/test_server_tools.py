@@ -1444,3 +1444,71 @@ def test_live_get_and_set_reject_unsafe_inputs_before_network() -> None:
                 else:
                     raise AssertionError(f"Expected rejection for {device!r}")
                 no_network.assert_not_called()
+
+
+def _attr_server(**kwargs) -> FhemMcpServer:
+    return FhemMcpServer(
+        config_root=Path("tests/fixtures"), enable_set=True,
+        active_runtime_base_url="http://fhem:8083/fhem", **kwargs,
+    )
+
+
+def test_set_live_attr_http_sends_attr_command_and_previous_value() -> None:
+    server = _attr_server()
+    snapshot = {"attributes": {"room": "Kitchen"}}
+    with patch.object(server, "get_live_device_http", return_value=snapshot), \
+            patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+        result = server.set_live_attr_http("lamp", "room", "  Living Room  ", fwcsrf="token")
+    assert result == {
+        "device_name": "lamp", "attribute_name": "room", "action": "set",
+        "value": "Living Room", "previous_value": "Kitchen", "response": "",
+    }
+    assert "cmd=attr+lamp+room+Living+Room&XHR=1&fwcsrf=token" in request.call_args.args[0]
+
+
+def test_delete_live_attr_http_sends_deleteattr_command() -> None:
+    server = _attr_server()
+    with patch.object(server, "get_live_device_http", side_effect=RuntimeError("down")), \
+            patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+        result = server.delete_live_attr_http("lamp", "room", fwcsrf="token")
+    assert result["action"] == "delete"
+    assert result["value"] is None and result["previous_value"] is None
+    assert "cmd=deleteattr+lamp+room&XHR=1&fwcsrf=token" in request.call_args.args[0]
+
+
+def test_live_attr_tools_follow_enable_set_before_network() -> None:
+    server = FhemMcpServer(config_root=Path("tests/fixtures"))
+    for call in (
+        lambda: server.set_live_attr_http("lamp", "room", "x", fwcsrf=None),
+        lambda: server.delete_live_attr_http("lamp", "room", fwcsrf=None),
+    ):
+        with patch("fhem_mcp.server.urlopen") as no_network:
+            try:
+                call()
+            except ValueError as exc:
+                assert "--enable-set" in str(exc)
+            else:
+                raise AssertionError("Expected disabled attr command to fail")
+            no_network.assert_not_called()
+
+
+def test_live_attr_tools_reject_unsafe_inputs_before_network() -> None:
+    server = _attr_server()
+    calls = []
+    for device in ("", "TYPE=dummy", "lamp;shutdown", "lamp other"):
+        calls.append(lambda d=device: server.set_live_attr_http(d, "room", "x", fwcsrf="t"))
+        calls.append(lambda d=device: server.delete_live_attr_http(d, "room", fwcsrf="t"))
+    for attr in ("", "  ", "ro om", "room;x", "ro\nom", "a=b"):
+        calls.append(lambda a=attr: server.set_live_attr_http("lamp", a, "x", fwcsrf="t"))
+        calls.append(lambda a=attr: server.delete_live_attr_http("lamp", a, fwcsrf="t"))
+    for value in ("", "   ", "a;shutdown", "a\nb", "a\tb", "a\0b", "a\x7fb"):
+        calls.append(lambda v=value: server.set_live_attr_http("lamp", "room", v, fwcsrf="t"))
+    for call in calls:
+        with patch("fhem_mcp.server.urlopen") as no_network:
+            try:
+                call()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Expected unsafe input to be rejected")
+            no_network.assert_not_called()

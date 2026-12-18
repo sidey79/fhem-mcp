@@ -20,7 +20,7 @@ from typing import Literal
 
 from .models import FhemAttribute, FhemDevice, FhemEvent
 from .output_mapper import device_to_compact, rows_to_table
-from .output_models import LiveGetResultDto, LiveSetResultDto, RawLogPageDto, ResponseMetaDto
+from .output_models import LiveAttrResultDto, LiveGetResultDto, LiveSetResultDto, RawLogPageDto, ResponseMetaDto
 from .parser import FhemConfigParser, IncludeDirective
 
 
@@ -1093,6 +1093,139 @@ class FhemMcpServer:
             set_parameters=parameters,
             response=response,
         ).model_dump()
+
+    def set_live_attr_http(
+        self,
+        device_name: str,
+        attribute_name: str,
+        value: str,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        """Set or change one attribute of one live device (FHEM ``attr``)."""
+        base_url = self._active_runtime_url("SET", self.enable_set)
+        target_device = self._validate_live_device_name(device_name)
+        target_attr = self._validate_live_attribute_name(attribute_name)
+        target_value = self._validate_live_attribute_value(value)
+        return self._run_live_attr_command(
+            base_url, target_device, target_attr, "set", target_value,
+            f"attr {target_device} {target_attr} {target_value}",
+            fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
+        )
+
+    def delete_live_attr_http(
+        self,
+        device_name: str,
+        attribute_name: str,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        """Remove one attribute of one live device (FHEM ``deleteattr``)."""
+        base_url = self._active_runtime_url("SET", self.enable_set)
+        target_device = self._validate_live_device_name(device_name)
+        target_attr = self._validate_live_attribute_name(attribute_name)
+        return self._run_live_attr_command(
+            base_url, target_device, target_attr, "delete", None,
+            f"deleteattr {target_device} {target_attr}",
+            fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
+        )
+
+    def _run_live_attr_command(
+        self,
+        base_url: str,
+        device: str,
+        attribute: str,
+        action: str,
+        value: str | None,
+        command: str,
+        fwcsrf: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ca_file: str | None,
+        ca_path: str | None,
+    ) -> dict[str, object]:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be > 0")
+        if (username is None) != (password is None):
+            raise ValueError("username and password must be provided together")
+
+        ssl_context = self._build_tls_context(ca_file, ca_path)
+        token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
+            base_url, timeout_seconds, username, password, ssl_context
+        )
+        previous = self._read_live_attribute_value(
+            device, attribute, token, timeout_seconds, username, password, ca_file, ca_path
+        )
+        query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
+        if token:
+            query_parts.append(f"fwcsrf={quote_plus(token)}")
+        request_url = self._build_live_request(base_url, query_parts)
+        response = self._http_get_text_no_redirects(
+            request_url, timeout_seconds, username, password, ssl_context
+        )
+        return LiveAttrResultDto(
+            device_name=device,
+            attribute_name=attribute,
+            action=action,
+            value=value,
+            previous_value=previous,
+            response=response,
+        ).model_dump()
+
+    def _read_live_attribute_value(
+        self,
+        device: str,
+        attribute: str,
+        token: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ca_file: str | None,
+        ca_path: str | None,
+    ) -> str | None:
+        """Best effort: current value so a change can be reverted; None if unknown."""
+        try:
+            snapshot = self.get_live_device_http(
+                None, device, token, timeout_seconds, username, password, ca_file, ca_path
+            )
+        except Exception:
+            return None
+        if not snapshot:
+            return None
+        attributes = snapshot.get("attributes")
+        if not isinstance(attributes, dict):
+            return None
+        found = attributes.get(attribute)
+        return found if isinstance(found, str) else None
+
+    @staticmethod
+    def _validate_live_attribute_name(attribute_name: str) -> str:
+        candidate = attribute_name.strip()
+        if not candidate:
+            raise ValueError("attribute_name must not be empty")
+        if re.fullmatch(r"[A-Za-z0-9_.:-]+", candidate) is None:
+            raise ValueError("attribute_name must be a literal FHEM attribute name")
+        return candidate
+
+    @staticmethod
+    def _validate_live_attribute_value(value: str) -> str:
+        candidate = value.strip()
+        if not candidate:
+            raise ValueError("value must not be empty; use delete_live_attr_http to remove")
+        if ";" in candidate or any(
+            unicodedata.category(ch).startswith("C") for ch in candidate
+        ):
+            raise ValueError("value contains unsupported control or command characters")
+        return candidate
 
     def _active_runtime_url(self, command: str, enabled: bool) -> str:
         if not enabled:

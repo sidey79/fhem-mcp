@@ -136,6 +136,15 @@ class RunLiveSetHttpArgs(ActiveRuntimeHttpArgs):
     set_parameters: str
 
 
+class SetLiveAttrHttpArgs(ActiveRuntimeHttpArgs):
+    attribute_name: str
+    value: str
+
+
+class DeleteLiveAttrHttpArgs(ActiveRuntimeHttpArgs):
+    attribute_name: str
+
+
 class ObserveLiveEventsHttpArgs(StrictModel):
     base_url: str | None = None
     duration_seconds: int = 10
@@ -160,6 +169,8 @@ TOOL_DEFINITIONS: dict[str, tuple[str, type[BaseModel]]] = {
     "get_live_device_http": ("Get one authoritative live FHEM device snapshot via HTTP jsonlist2", GetLiveDeviceHttpArgs),
     "run_live_get_http": ("Phase 2: run one device-specific FHEM GET when globally enabled", RunLiveGetHttpArgs),
     "run_live_set_http": ("Phase 2: run one device-specific FHEM SET when globally enabled", RunLiveSetHttpArgs),
+    "set_live_attr_http": ("Phase 2: set or change one device attribute when SET is globally enabled", SetLiveAttrHttpArgs),
+    "delete_live_attr_http": ("Phase 2: remove one device attribute when SET is globally enabled", DeleteLiveAttrHttpArgs),
     "observe_live_events_http": ("Observe the FHEMWEB Event Monitor via bounded HTTP raw event longpoll", ObserveLiveEventsHttpArgs),
     "list_devices": ("List parsed devices; supports token-efficient table output", ListDevicesArgs),
     "get_device": ("Get one parsed device; supports compact output", GetDeviceArgs),

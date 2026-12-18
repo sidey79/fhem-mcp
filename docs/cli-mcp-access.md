@@ -37,6 +37,10 @@ fhem-mcp --config-root tests/fixtures --enable-get --active-runtime-base-url htt
 
 # Aktives SET unabhängig davon global einschalten
 fhem-mcp --config-root tests/fixtures --enable-set --active-runtime-base-url http://fhem.example:8083/fhem run_live_set_http lamp "on"
+
+# Attribut setzen/ändern und entfernen (ebenfalls über --enable-set)
+fhem-mcp --config-root tests/fixtures --enable-set --active-runtime-base-url http://fhem.example:8083/fhem set_live_attr_http lamp room "Living Room"
+fhem-mcp --config-root tests/fixtures --enable-set --active-runtime-base-url http://fhem.example:8083/fhem delete_live_attr_http lamp room
 ```
 
 Alternativ über Python-Modul:
@@ -75,6 +79,8 @@ Der Runtime-Aufruf ist auch per MCP als `get_live_device_http` mit diesem Vertra
 Die Antwort ist `null`, wenn das exakte Gerät nicht existiert. Andernfalls enthält sie `name`, die Objekte `internals` und `attributes`, ein `readings`-Objekt mit `value` und `time` je Reading sowie `possible_sets` und `possible_attributes` als String oder `null`. Es wird ausschließlich `jsonlist2 <device_name>` ausgeführt; freie `devspec`-Ausdrücke, Telnet und schreibende FHEM-Befehle sind nicht Teil dieses Tools.
 
 `run_live_get_http` und `run_live_set_http` sind davon getrennte aktive Phase-2-Runtime-Aufrufe. Sie sind eine bewusst aufgenommene Erweiterung außerhalb des unveränderten Phase-1-Read-only-Scopes. Sie sind standardmäßig deaktiviert und werden unabhängig mit den globalen Schaltern `--enable-get` und `--enable-set` freigeschaltet. Sobald einer aktiv ist, ist zusätzlich der globale Startparameter `--active-runtime-base-url` erforderlich. Die Schalter gelten auch beim Start von `mcp-stdio`. Beide Tools akzeptieren nur einen literalen Gerätenamen und lehnen leere Parameter, Semikolon, NUL, Newline, Tab und andere Steuerzeichen vor einem Netzwerkzugriff ab. Die unveränderte FHEM-Antwort steht in `response`.
+
+`set_live_attr_http` und `delete_live_attr_http` gehören zur SET-Familie und werden mit `--enable-set` freigeschaltet; es gibt keinen eigenen Schalter. Sie erzeugen ausschließlich `attr <device> <name> <value>` beziehungsweise `deleteattr <device> <name>`. Gerät und Attributname müssen literal sein (`[A-Za-z0-9_.:-]`); der Wert darf Leerzeichen enthalten, aber kein Semikolon und keine Steuerzeichen. Vor der Änderung wird der aktuelle Wert best effort gelesen und als `previous_value` zurückgegeben, damit die Änderung rückgängig gemacht werden kann. FHEM `allowed` autorisiert weiterhin.
 
 Nach der globalen Freigabe entscheidet FHEM über die Berechtigung. Der aktive Endpoint wird beim Serverstart unveränderlich gebunden und kann von MCP-Aufrufern weder gewählt noch überschrieben werden. Aktive CSRF- und Befehlsanfragen lehnen sämtliche HTTP-Redirects als Fehler ab. Empfohlen wird eine dedizierte `apiWeb`-FHEMWEB-Instanz mit einem eng konfigurierten `allowed`-Device, `allowfrom`, HTTPS, Authentifizierung und aktivem CSRF-Schutz. GET kann abhängig vom Modul blockieren oder Nebenwirkungen haben; SET verändert ausdrücklich den Laufzeitzustand. Freie FHEM-Befehle und `devspec` werden weiterhin nicht angeboten.
 
