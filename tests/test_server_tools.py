@@ -1501,7 +1501,7 @@ def test_live_attr_tools_reject_unsafe_inputs_before_network() -> None:
     for attr in ("", "  ", "ro om", "room;x", "ro\nom", "a=b"):
         calls.append(lambda a=attr: server.set_live_attr_http("lamp", a, "x", fwcsrf="t"))
         calls.append(lambda a=attr: server.delete_live_attr_http("lamp", a, fwcsrf="t"))
-    for value in ("", "   ", "a;shutdown", "a\nb", "a\tb", "a\0b", "a\x7fb"):
+    for value in ("", "   ", "a\nb", "a\tb", "a\0b", "a\x7fb"):
         calls.append(lambda v=value: server.set_live_attr_http("lamp", "room", v, fwcsrf="t"))
     for call in calls:
         with patch("fhem_mcp.server.urlopen") as no_network:
@@ -1512,3 +1512,15 @@ def test_live_attr_tools_reject_unsafe_inputs_before_network() -> None:
             else:
                 raise AssertionError("Expected unsafe input to be rejected")
             no_network.assert_not_called()
+
+
+def test_set_live_attr_http_escapes_semicolons_in_perl_values() -> None:
+    server = _attr_server()
+    code = "{ Log 1, 'a'; fhem('set lamp on') }"
+    with patch.object(server, "get_live_device_http", return_value=None), \
+            patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+        result = server.set_live_attr_http("lamp", "notify", code, fwcsrf="token")
+    assert result["value"] == code
+    url = request.call_args.args[0]
+    assert "cmd=attr+lamp+notify+%7B+Log+1%2C+%27a%27%3B%3B+fhem%28%27set+lamp+on%27%29+%7D&" in url
+    assert "%3B%3B" in url and "%3B%3B%3B" not in url

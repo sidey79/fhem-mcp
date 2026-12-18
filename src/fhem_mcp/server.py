@@ -1113,7 +1113,9 @@ class FhemMcpServer:
         target_value = self._validate_live_attribute_value(value)
         return self._run_live_attr_command(
             base_url, target_device, target_attr, "set", target_value,
-            f"attr {target_device} {target_attr} {target_value}",
+            # FHEM splits command lines at ";" and reads ";;" as a literal ";",
+            # so every ";" of the (e.g. Perl) value is doubled to stay one command.
+            f"attr {target_device} {target_attr} {target_value.replace(';', ';;')}",
             fwcsrf, timeout_seconds, username, password, ca_file, ca_path,
         )
 
@@ -1221,10 +1223,8 @@ class FhemMcpServer:
         candidate = value.strip()
         if not candidate:
             raise ValueError("value must not be empty; use delete_live_attr_http to remove")
-        if ";" in candidate or any(
-            unicodedata.category(ch).startswith("C") for ch in candidate
-        ):
-            raise ValueError("value contains unsupported control or command characters")
+        if any(unicodedata.category(ch).startswith("C") for ch in candidate):
+            raise ValueError("value contains unsupported control characters")
         return candidate
 
     def _active_runtime_url(self, command: str, enabled: bool) -> str:
