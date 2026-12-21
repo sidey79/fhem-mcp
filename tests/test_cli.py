@@ -196,3 +196,15 @@ def test_live_attr_cli_dispatch_argument_order() -> None:
     server_class.return_value.delete_live_attr_http.assert_called_once_with(
         "lamp", "room", "tok", 2.5, "u", "p", "/ca.pem", "/cas"
     )
+
+
+def test_list_changed_devices_cli_takes_no_device_argument() -> None:
+    parser = _build_parser()
+    args = parser.parse_args([
+        "--config-root", "tests/fixtures", "--enable-get",
+        "--active-runtime-base-url", "https://zeus:8088/fhem",
+        "list_changed_devices_http", "--fwcsrf", "tok",
+    ])
+    assert args.command == "list_changed_devices_http"
+    assert args.enable_get is True
+    assert args.fwcsrf == "tok"

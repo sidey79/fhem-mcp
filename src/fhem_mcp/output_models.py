@@ -94,3 +94,14 @@ class LiveAttrResultDto(OutputModel):
     previous_state: str
     previous_value: str | None
     response: str
+
+
+class ChangedDeviceEntryDto(OutputModel):
+    command: str
+    device: str | None
+    detail: str
+
+
+class ChangedDevicesResultDto(OutputModel):
+    entries: list[ChangedDeviceEntryDto]
+    devices: list[str]

@@ -145,6 +145,15 @@ class DeleteLiveAttrHttpArgs(ActiveRuntimeHttpArgs):
     attribute_name: str
 
 
+class ListChangedDevicesHttpArgs(StrictModel):
+    fwcsrf: str | None = None
+    timeout_seconds: float = 5.0
+    username: str | None = None
+    password: str | None = None
+    ca_file: str | None = None
+    ca_path: str | None = None
+
+
 class ObserveLiveEventsHttpArgs(StrictModel):
     base_url: str | None = None
     duration_seconds: int = 10
@@ -171,6 +180,7 @@ TOOL_DEFINITIONS: dict[str, tuple[str, type[BaseModel]]] = {
     "run_live_set_http": ("Phase 2: run one device-specific FHEM SET when globally enabled", RunLiveSetHttpArgs),
     "set_live_attr_http": ("Phase 2: set or change one device attribute when SET is globally enabled", SetLiveAttrHttpArgs),
     "delete_live_attr_http": ("Phase 2: remove one device attribute when SET is globally enabled", DeleteLiveAttrHttpArgs),
+    "list_changed_devices_http": ("Phase 2: list unsaved structural changes (FHEM 'save ?') and the devices they touch when --enable-get is set", ListChangedDevicesHttpArgs),
     "observe_live_events_http": ("Observe the FHEMWEB Event Monitor via bounded HTTP raw event longpoll", ObserveLiveEventsHttpArgs),
     "list_devices": ("List parsed devices; supports token-efficient table output", ListDevicesArgs),
     "get_device": ("Get one parsed device; supports compact output", GetDeviceArgs),

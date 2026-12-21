@@ -1616,3 +1616,105 @@ def test_live_attr_read_shares_the_timeout_budget_with_the_token_fetch() -> None
         result = server.set_live_attr_http("lamp", "room", "x", timeout_seconds=5.0)
     read.assert_not_called()
     assert result["previous_state"] == "unknown"
+
+
+def _changed_devices_opener(body: bytes):
+    class _Resp:
+        headers: dict[str, str] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self) -> bytes:
+            return body
+
+    class _Opener:
+        def __init__(self) -> None:
+            self.request = None
+
+        def open(self, request, *, timeout):
+            self.request = request
+            return _Resp()
+
+    return _Opener()
+
+
+def test_list_changed_devices_http_parses_save_status_and_uses_fixed_command() -> None:
+    server = FhemMcpServer(
+        config_root=Path("tests/fixtures"),
+        enable_get=True,
+        active_runtime_base_url="https://zeus:8088/fhem",
+    )
+    body = (
+        "Last unsaved structural changes:\n"
+        "  define dummy\n"
+        "  attr lamp room Wohnzimmer\n"
+        "  attr lamp alias Licht\n"
+        "  deleteAttr kitchen_sensor comment\n"
+        "  configdb attr x (deleted)\n"
+    ).encode("utf-8")
+    opener = _changed_devices_opener(body)
+    with patch("fhem_mcp.server.build_opener", return_value=opener):
+        result = server.list_changed_devices_http(fwcsrf="tok", timeout_seconds=2.0)
+
+    assert result == {
+        "entries": [
+            {"command": "define", "device": None, "detail": "dummy"},
+            {"command": "attr", "device": "lamp", "detail": "lamp room Wohnzimmer"},
+            {"command": "attr", "device": "lamp", "detail": "lamp alias Licht"},
+            {"command": "deleteAttr", "device": "kitchen_sensor", "detail": "kitchen_sensor comment"},
+            {"command": "configdb", "device": None, "detail": "attr x (deleted)"},
+        ],
+        "devices": ["lamp", "kitchen_sensor"],
+    }
+    assert opener.request.full_url == "https://zeus:8088/fhem?cmd=save+%3F&XHR=1&fwcsrf=tok"
+
+
+def test_list_changed_devices_http_handles_empty_and_unexpected_responses() -> None:
+    server = FhemMcpServer(
+        config_root=Path("tests/fixtures"),
+        enable_get=True,
+        active_runtime_base_url="http://fhem:8083/fhem",
+    )
+    with patch("fhem_mcp.server.build_opener", return_value=_changed_devices_opener(b"No structural changes.")):
+        assert server.list_changed_devices_http(fwcsrf="tok") == {"entries": [], "devices": []}
+
+    with patch("fhem_mcp.server.build_opener", return_value=_changed_devices_opener(b"Unknown command foo")):
+        try:
+            server.list_changed_devices_http(fwcsrf="tok")
+        except ValueError as exc:
+            assert "save ?" in str(exc)
+        else:
+            raise AssertionError("Expected unexpected response to fail")
+
+
+def test_list_changed_devices_http_is_disabled_by_default_before_network() -> None:
+    server = FhemMcpServer(config_root=Path("tests/fixtures"))
+    with patch("fhem_mcp.server.build_opener") as no_network:
+        try:
+            server.list_changed_devices_http(fwcsrf="tok")
+        except ValueError as exc:
+            assert "--enable-get" in str(exc)
+        else:
+            raise AssertionError("Expected disabled tool to fail")
+        no_network.assert_not_called()
+
+
+def test_list_changed_devices_http_rejects_bad_timeout_and_partial_auth_before_network() -> None:
+    server = FhemMcpServer(
+        config_root=Path("tests/fixtures"),
+        enable_get=True,
+        active_runtime_base_url="http://fhem:8083/fhem",
+    )
+    with patch("fhem_mcp.server.build_opener") as no_network:
+        for kwargs in ({"timeout_seconds": 0}, {"username": "alice"}):
+            try:
+                server.list_changed_devices_http(fwcsrf="tok", **kwargs)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"Expected rejection for {kwargs}")
+        no_network.assert_not_called()

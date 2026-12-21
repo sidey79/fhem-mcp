@@ -192,7 +192,7 @@ class StdioMcpServer:
                     "id": req_id,
                     "result": {
                         "protocolVersion": protocol_version,
-                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "1.1.0"},
+                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "1.2.0"},
                         "instructions": "FHEM config server with read-only inspection and independently enabled active GET and SET access governed by FHEM authorization.",
                         "capabilities": {"tools": {}},
                     },
@@ -334,6 +334,15 @@ class StdioMcpServer:
             payload = self.backend.delete_live_attr_http(
                 arguments["device_name"],
                 arguments["attribute_name"],
+                arguments.get("fwcsrf"),
+                arguments.get("timeout_seconds", 5.0),
+                arguments.get("username"),
+                arguments.get("password"),
+                arguments.get("ca_file"),
+                arguments.get("ca_path"),
+            )
+        elif tool_name == "list_changed_devices_http":
+            payload = self.backend.list_changed_devices_http(
                 arguments.get("fwcsrf"),
                 arguments.get("timeout_seconds", 5.0),
                 arguments.get("username"),

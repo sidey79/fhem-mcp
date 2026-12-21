@@ -587,3 +587,27 @@ def test_live_attr_tool_roundtrip_and_strict_schema() -> None:
         assert tools[name]["additionalProperties"] is False
         assert ({"device_name"} | required).issubset(tools[name]["required"])
         assert "base_url" not in tools[name]["properties"]
+
+
+def test_list_changed_devices_tool_roundtrip_and_strict_schema() -> None:
+    server = StdioMcpServer(
+        config_root=Path("tests/fixtures"), enable_get=True,
+        active_runtime_base_url="https://zeus:8088/fhem",
+    )
+    expected = {"entries": [], "devices": []}
+    server.backend.list_changed_devices_http = lambda *args, **kwargs: expected
+    requests = [
+        {"jsonrpc": "2.0", "id": 95, "method": "tools/call", "params": {
+            "name": "list_changed_devices_http", "arguments": {"fwcsrf": "tok"}}},
+    ]
+    inp = io.StringIO("".join(json.dumps(item) + "\n" for item in requests))
+    out = io.StringIO()
+    server.run(inp, out)
+    responses = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert json.loads(responses[0]["result"]["content"][0]["text"]) == expected
+
+    tools = {tool["name"]: tool["inputSchema"] for tool in server._tools()}
+    schema = tools["list_changed_devices_http"]
+    assert schema["additionalProperties"] is False
+    assert "base_url" not in schema["properties"]
+    assert "device_name" not in schema["properties"]
