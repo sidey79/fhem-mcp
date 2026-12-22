@@ -47,6 +47,7 @@ Nicht enthalten:
 | `set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Setzt oder ändert bei globalem `--enable-set` ein Attribut eines Geräts (`attr`); liefert `previous_state` (`set`/`unset`/`unknown`) und `previous_value` (best effort, braucht Leserecht `jsonlist2`). | `{"device_name":"lamp","attribute_name":"room","action":"set","value":"Kitchen","previous_state":"unset","previous_value":null,"response":""}` |
 | `delete_live_attr_http(device_name, attribute_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Entfernt bei globalem `--enable-set` ein Attribut eines Geräts (`deleteattr`). | `{"device_name":"lamp","attribute_name":"room","action":"delete","value":null,"previous_state":"set","previous_value":"Kitchen","response":""}` |
 | `run_live_set_http(device_name, set_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-set` einen gerätespezifischen FHEM-SET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"lamp","set_option":"on","set_parameters":"on","response":""}` |
+| `list_changed_devices_http(fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest bei globalem `--enable-get` die ungespeicherten FHEM-Strukturänderungen per fest eingebautem `save ?` (ohne Speichern, ohne Perl-Auswertung) und leitet die betroffenen Geräte ab. `device` ist `null`, wenn FHEM den Gerätenamen nicht gespeichert hat (`define`, `modify`, `configdb`). | `{"entries":[{"command":"attr","device":"lamp","detail":"lamp room Wohnzimmer"}],"devices":["lamp"]}` |
 | `list_devices(relative_path)` | Listet Geräte aus Entry-Config inkl. Includes mit Typ und Source-Position. | `[{"name":"lamp","device_type":"dummy","source_file":".../fhem.cfg","source_line":2}]` |
 | `get_device(relative_path, device_name)` | Liefert ein Gerät mit `define`-Details und allen zugehörigen `attr`-Einträgen. | `{"name":"lamp","device_type":"dummy","attributes":[...]} ` |
 | `list_groups(relative_path?, group_name?)` | Wertet `attr <device> group ...` aus und gruppiert auf Gruppenname. | `{"Licht":["tempSensor"],"Klima":["tempSensor"]}` |
@@ -141,7 +142,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:1.1.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:1.2.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -161,7 +162,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:1.1.0",
+        "ghcr.io/sidey79/fhem-mcp:1.2.0",
         "--config-root",
         "/config",
         "mcp-stdio"

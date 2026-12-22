@@ -20,8 +20,23 @@ from typing import Literal
 
 from .models import FhemAttribute, FhemDevice, FhemEvent
 from .output_mapper import device_to_compact, rows_to_table
-from .output_models import LiveAttrResultDto, LiveGetResultDto, LiveSetResultDto, RawLogPageDto, ResponseMetaDto
+from .output_models import (
+    ChangedDeviceEntryDto,
+    ChangedDevicesResultDto,
+    LiveAttrResultDto,
+    LiveGetResultDto,
+    LiveSetResultDto,
+    RawLogPageDto,
+    ResponseMetaDto,
+)
 from .parser import FhemConfigParser, IncludeDirective
+
+
+SAVE_STATUS_COMMAND = "save ?"
+SAVE_STATUS_HEADER = "Last unsaved structural changes:"
+NO_STRUCTURE_CHANGES_TEXT = "No structural changes."
+# Stored change commands whose parameter text starts with the device name (FHEM fhem.pl).
+CHANGE_COMMANDS_WITH_LEADING_DEVICE = frozenset({"attr", "deleteAttr", "delete"})
 
 
 class RejectRedirectHandler(HTTPRedirectHandler):
@@ -1093,6 +1108,83 @@ class FhemMcpServer:
             set_parameters=parameters,
             response=response,
         ).model_dump()
+
+    def list_changed_devices_http(
+        self,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        """Read FHEM's unsaved structural changes via the fixed, read-only ``save ?`` command.
+
+        The command string is constant: no caller input reaches FHEM. ``save ?`` returns the
+        change list without saving and without evaluating Perl.
+        """
+        base_url = self._active_runtime_url("GET", self.enable_get)
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be > 0")
+        if (username is None) != (password is None):
+            raise ValueError("username and password must be provided together")
+
+        ssl_context = self._build_tls_context(ca_file, ca_path)
+        token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
+            base_url, timeout_seconds, username, password, ssl_context
+        )
+        query_parts = [f"cmd={quote_plus(SAVE_STATUS_COMMAND)}", "XHR=1"]
+        if token:
+            query_parts.append(f"fwcsrf={quote_plus(token)}")
+        request_url = self._build_live_request(base_url, query_parts)
+        response = self._http_get_text_no_redirects(
+            request_url, timeout_seconds, username, password, ssl_context
+        )
+        return self._parse_changed_devices_response(response).model_dump()
+
+    @staticmethod
+    def _parse_changed_devices_response(response: str) -> ChangedDevicesResultDto:
+        lines = [line.strip() for line in response.strip().splitlines()]
+        lines = [line for line in lines if line]
+        if not lines or lines == [NO_STRUCTURE_CHANGES_TEXT]:
+            return ChangedDevicesResultDto(entries=[], devices=[])
+        if lines[0] != SAVE_STATUS_HEADER:
+            raise ValueError("Unexpected FHEM response for 'save ?'; no structural change list found")
+
+        entries: list[ChangedDeviceEntryDto] = []
+        devices: list[str] = []
+        for line in lines[1:]:
+            command, _, detail = line.partition(" ")
+            detail = detail.strip()
+            device = FhemMcpServer._device_from_change(command, detail)
+            if device is not None and device not in devices:
+                devices.append(device)
+            entries.append(ChangedDeviceEntryDto(command=command, device=device, detail=detail))
+        return ChangedDevicesResultDto(entries=entries, devices=devices)
+
+    @staticmethod
+    def _device_from_change(command: str, detail: str) -> str | None:
+        """Best-effort device name from one stored change.
+
+        FHEM stores only the parameter text for define/modify, so the device name is not in
+        the entry and those entries yield None. Other commands keep the name in the text.
+        """
+        tokens = detail.split()
+        if not tokens:
+            return None
+        if command == "rename":
+            candidate = tokens[-1]
+        elif command in CHANGE_COMMANDS_WITH_LEADING_DEVICE:
+            candidate = tokens[0]
+        else:
+            return None
+        # fhem.pl cuts stored parameters at 40 characters and appends "...": such a name is
+        # incomplete and must not be reported as a device.
+        if candidate.endswith("..."):
+            return None
+        if re.fullmatch(r"[A-Za-z0-9_.-]+", candidate) is None:
+            return None
+        return candidate
 
     def set_live_attr_http(
         self,
