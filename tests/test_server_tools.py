@@ -1673,6 +1673,25 @@ def test_list_changed_devices_http_parses_save_status_and_uses_fixed_command() -
     assert opener.request.full_url == "https://zeus:8088/fhem?cmd=save+%3F&XHR=1&fwcsrf=tok"
 
 
+def test_list_changed_devices_http_ignores_names_truncated_by_fhem() -> None:
+    server = FhemMcpServer(
+        config_root=Path("tests/fixtures"),
+        enable_get=True,
+        active_runtime_base_url="http://fhem:8083/fhem",
+    )
+    body = (
+        "Last unsaved structural changes:\n"
+        "  rename old_name neuer_Name_der_ziemlich_la...\n"
+        "  attr a_very_long_device_name_that_was_cut_...\n"
+        "  rename old_name new_name\n"
+    ).encode("utf-8")
+    with patch("fhem_mcp.server.build_opener", return_value=_changed_devices_opener(body)):
+        result = server.list_changed_devices_http(fwcsrf="tok")
+
+    assert [entry["device"] for entry in result["entries"]] == [None, None, "new_name"]
+    assert result["devices"] == ["new_name"]
+
+
 def test_list_changed_devices_http_handles_empty_and_unexpected_responses() -> None:
     server = FhemMcpServer(
         config_root=Path("tests/fixtures"),

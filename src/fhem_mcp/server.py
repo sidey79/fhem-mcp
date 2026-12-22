@@ -1178,6 +1178,10 @@ class FhemMcpServer:
             candidate = tokens[0]
         else:
             return None
+        # fhem.pl cuts stored parameters at 40 characters and appends "...": such a name is
+        # incomplete and must not be reported as a device.
+        if candidate.endswith("..."):
+            return None
         if re.fullmatch(r"[A-Za-z0-9_.-]+", candidate) is None:
             return None
         return candidate
