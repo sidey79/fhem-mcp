@@ -32,6 +32,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Operator-approved FHEMWEB endpoint for enabled Phase 2 GET/SET commands",
     )
 
+    parser.add_argument(
+        "--mask-secrets",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Mask passwords, tokens and other secrets in all output (default: on)",
+    )
+
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("mcp-stdio", help="Run JSON-RPC MCP server over stdio")
     sub.add_parser("list_config_files", help="List all .cfg files below config-root")
@@ -230,6 +237,7 @@ def main() -> None:
         enable_get=args.enable_get,
         enable_set=args.enable_set,
         active_runtime_base_url=args.active_runtime_base_url,
+        mask_secrets=args.mask_secrets,
     )
 
     if args.command == "mcp-stdio":
@@ -237,7 +245,8 @@ def main() -> None:
             config_root=args.config_root,
             enable_get=args.enable_get,
             enable_set=args.enable_set,
-        active_runtime_base_url=args.active_runtime_base_url,
+            active_runtime_base_url=args.active_runtime_base_url,
+            mask_secrets=args.mask_secrets,
         ).run(instream=__import__("sys").stdin.buffer, outstream=__import__("sys").stdout.buffer)
         return
 

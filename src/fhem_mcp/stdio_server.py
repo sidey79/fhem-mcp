@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
+from .masking import mask_text
 from .mcp_schema import TOOL_DEFINITIONS, build_tool_list
 from .server import FhemMcpServer
 
@@ -27,6 +28,7 @@ class StdioMcpServer:
     enable_get: bool = False
     enable_set: bool = False
     active_runtime_base_url: str | None = None
+    mask_secrets: bool = True
     SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
     DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
@@ -36,6 +38,7 @@ class StdioMcpServer:
             enable_get=self.enable_get,
             enable_set=self.enable_set,
             active_runtime_base_url=self.active_runtime_base_url,
+            mask_secrets=self.mask_secrets,
         )
 
     def run(self, instream: BinaryIO | TextIO, outstream: BinaryIO | TextIO) -> None:
@@ -192,8 +195,8 @@ class StdioMcpServer:
                     "id": req_id,
                     "result": {
                         "protocolVersion": protocol_version,
-                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "1.2.0"},
-                        "instructions": "FHEM config server with read-only inspection and independently enabled active GET and SET access governed by FHEM authorization.",
+                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "2.0.0"},
+                        "instructions": "FHEM config server with read-only inspection and independently enabled active GET and SET access governed by FHEM authorization. Secrets are shown as *** unless the operator disabled masking.",
                         "capabilities": {"tools": {}},
                     },
                 }
@@ -218,18 +221,24 @@ class StdioMcpServer:
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]},
+                        "result": {
+                            "isError": True,
+                            "content": [{"type": "text", "text": self._safe_error_text(exc)}],
+                        },
                     }
 
             return self._error(req_id, -32601, f"Method not found: {method}")
         except ValueError as exc:
-            return self._error(req_id, -32001, str(exc))
+            return self._error(req_id, -32001, self._safe_error_text(exc))
         except KeyError as exc:
             return self._error(req_id, -32602, f"Missing parameter: {exc}")
         except OSError as exc:
-            return self._error(req_id, -32002, str(exc))
+            return self._error(req_id, -32002, self._safe_error_text(exc))
         except Exception as exc:
-            return self._error(req_id, -32000, f"Unhandled server error: {exc}")
+            return self._error(req_id, -32000, f"Unhandled server error: {self._safe_error_text(exc)}")
+
+    def _safe_error_text(self, exc: Exception) -> str:
+        return mask_text(str(exc)) if self.mask_secrets else str(exc)
 
     def _call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "list_config_files":
