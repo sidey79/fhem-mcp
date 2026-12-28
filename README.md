@@ -269,6 +269,7 @@ Groß- und Kleinschreibung ist egal. Mehrere Filter gelten gemeinsam (UND). Leer
 {"name_contains": "licht", "room": "Wohnzimmer", "limit": 50}
 ```
 
+- `list_devices` wertet `limit` und `cursor` nur mit `"format": "table"` aus. Ohne diese Angabe (Standard `full`) kommen alle Treffer zurück.
 - `list_live_devices_http` liefert immer eine nach Name sortierte Tabelle mit höchstens `limit` Zeilen (Standard 100, maximal 500). Die nächste Seite gibt es mit `cursor` und denselben Filtern.
 - Der Live-Zugriff ist passiv und braucht kein `--enable-get`. Geräte, die FHEM `allowed` sperrt oder die das Attribut `ignore` tragen, fehlen im Ergebnis.
 - Als Spalte enthält `room` den vollständigen Attributwert, z. B. `Sensors,system->Datenbank`.
