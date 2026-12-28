@@ -22,7 +22,8 @@ Source View + Runtime View + Sandbox Validation.
 - set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)
 - delete_live_attr_http(device_name, attribute_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)
 - list_changed_devices_http(fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)
-- list_devices
+- list_live_devices_http(base_url?, name_contains?, room?, type?, generic_device_type?, limit?, cursor?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)
+- list_devices(relative_path, format?, include_source?, limit?, cursor?, name_contains?, room?, type?, generic_device_type?)
 - get_device
 - list_groups(relative_path?, group_name?)
 - list_rooms(relative_path?)
@@ -37,6 +38,10 @@ Source View + Runtime View + Sandbox Validation.
 
 ### Runtime View contract
 `get_live_device_http` runs the read-only FHEM command `jsonlist2 <device_name>` for one literal, conservatively validated device name. It does not accept arbitrary `devspec` expressions, field selections, or FHEM commands.
+
+`list_live_devices_http` takes no device or command input. It sends only the constant `jsonlist2 .* TYPE alias room genericDeviceType` and applies its filters locally on masked data; filter values never reach FHEM. It returns a table with `name`, `type`, `alias`, `room` and `genericDeviceType`, sorted by name, with 1 to 500 rows per page (default 100). Devices hidden by `allowed` or by the `ignore` attribute are missing.
+
+`list_devices` and `list_live_devices_http` share these case-insensitive filters, combined with AND: `name_contains` (substring of name or alias), `room` (one complete entry of the comma-separated attribute), `type` and `generic_device_type` (complete value). Blank filters are errors.
 
 For MCP calls, all read-only HTTP tools use `active_runtime_base_url` when `base_url` is omitted. An explicit `base_url` overrides that default. Active Phase 2 GET/SET tools never expose an endpoint override.
 
@@ -77,7 +82,7 @@ Masking is on by default for every MCP and CLI output; only the operator can dis
 With masking enabled, "unchanged" or "original" text in the contracts above means unchanged apart from masked secrets.
 
 ## Future tools
-- Broader Runtime View queries (Telnet adapters, arbitrary searches, bulk queries, and extended live tools)
+- Broader Runtime View queries (Telnet adapters, arbitrary searches, and extended live tools)
 - get_device_state
 - get_readings
 - find_references

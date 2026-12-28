@@ -195,7 +195,7 @@ class StdioMcpServer:
                     "id": req_id,
                     "result": {
                         "protocolVersion": protocol_version,
-                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "2.0.0"},
+                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "2.1.0"},
                         "instructions": "FHEM config server with read-only inspection and independently enabled active GET and SET access governed by FHEM authorization. Secrets are shown as *** unless the operator disabled masking.",
                         "capabilities": {"tools": {}},
                     },
@@ -252,6 +252,10 @@ class StdioMcpServer:
                 arguments.get("include_source", True),
                 arguments.get("limit"),
                 arguments.get("cursor"),
+                name_contains=arguments.get("name_contains"),
+                room=arguments.get("room"),
+                type=arguments.get("type"),
+                generic_device_type=arguments.get("generic_device_type"),
             )
         elif tool_name == "read_live_config_http":
             payload = self.backend.read_live_config_http(
@@ -293,6 +297,22 @@ class StdioMcpServer:
                 arguments.get("password"),
                 arguments.get("ca_file"),
                 arguments.get("ca_path"),
+            )
+        elif tool_name == "list_live_devices_http":
+            payload = self.backend.list_live_devices_http(
+                arguments.get("base_url"),
+                name_contains=arguments.get("name_contains"),
+                room=arguments.get("room"),
+                type=arguments.get("type"),
+                generic_device_type=arguments.get("generic_device_type"),
+                limit=arguments.get("limit", 100),
+                cursor=arguments.get("cursor"),
+                fwcsrf=arguments.get("fwcsrf"),
+                timeout_seconds=arguments.get("timeout_seconds", 5.0),
+                username=arguments.get("username"),
+                password=arguments.get("password"),
+                ca_file=arguments.get("ca_file"),
+                ca_path=arguments.get("ca_path"),
             )
         elif tool_name == "get_live_device_http":
             payload = self.backend.get_live_device_http(

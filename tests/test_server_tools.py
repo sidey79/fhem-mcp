@@ -1067,8 +1067,8 @@ def test_list_devices_table_output_is_compact_and_paginated() -> None:
             "request_more": {"cursor": "1"},
             "request_details": {"include_source": True},
         },
-        "columns": ["name", "type"],
-        "rows": [["lamp", "dummy"]],
+        "columns": ["name", "type", "alias", "room", "genericDeviceType"],
+        "rows": [["lamp", "dummy", "Living Room Lamp", None, None]],
         "count": 1,
         "truncated": True,
         "next_cursor": "1",
@@ -1096,7 +1096,9 @@ def test_list_devices_table_output_is_compact_and_paginated() -> None:
         "complete": True,
         "omitted": [],
     }
-    assert second["columns"] == ["name", "type", "file", "line"]
+    assert second["columns"] == [
+        "name", "type", "file", "line", "alias", "room", "genericDeviceType",
+    ]
     assert second["rows"][0][2] == "extras.cfg"
     assert second["truncated"] is False
 

@@ -307,6 +307,7 @@ def test_read_only_http_tools_expose_optional_base_url() -> None:
         "read_live_config_http",
         "read_live_log_http",
         "list_live_logs_http",
+        "list_live_devices_http",
         "get_live_device_http",
         "observe_live_events_http",
     ):
@@ -429,8 +430,8 @@ def test_tools_call_compact_table_roundtrip() -> None:
         "request_more": {"cursor": "1"},
         "request_details": {"include_source": True},
     }
-    assert payload["columns"] == ["name", "type"]
-    assert payload["rows"] == [["lamp", "dummy"]]
+    assert payload["columns"] == ["name", "type", "alias", "room", "genericDeviceType"]
+    assert payload["rows"] == [["lamp", "dummy", "Living Room Lamp", None, None]]
     assert payload["next_cursor"] == "1"
 
 

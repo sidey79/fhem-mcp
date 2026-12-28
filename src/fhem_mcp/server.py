@@ -18,6 +18,7 @@ import re
 from urllib.request import BaseHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 from typing import Literal
 
+from .device_search import ROW_ATTRIBUTES, DeviceFilter, device_row
 from .masking import (
     MASK,
     is_hidden_name,
@@ -41,6 +42,9 @@ from .parser import FhemConfigParser, IncludeDirective
 
 
 SAVE_STATUS_COMMAND = "save ?"
+# Constant on purpose: caller filters are applied locally and never reach FHEM.
+LIST_DEVICES_COMMAND = " ".join(("jsonlist2 .* TYPE", *ROW_ATTRIBUTES))
+MAX_LIVE_DEVICE_ROWS = 500
 SAVE_STATUS_HEADER = "Last unsaved structural changes:"
 NO_STRUCTURE_CHANGES_TEXT = "No structural changes."
 # Stored change commands whose parameter text starts with the device name (FHEM fhem.pl).
@@ -1068,6 +1072,62 @@ class FhemMcpServer:
             "current_logfiles": current_logfiles,
         }
 
+    def list_live_devices_http(
+        self,
+        base_url: str | None,
+        name_contains: str | None = None,
+        room: str | None = None,
+        type: str | None = None,
+        generic_device_type: str | None = None,
+        limit: int = 100,
+        cursor: str | None = None,
+        fwcsrf: str | None = None,
+        timeout_seconds: float = 5.0,
+        username: str | None = None,
+        password: str | None = None,
+        ca_file: str | None = None,
+        ca_path: str | None = None,
+    ) -> dict[str, object]:
+        device_filter = DeviceFilter(name_contains, room, type, generic_device_type)
+        self._validate_observe_limit("limit", limit, 1, MAX_LIVE_DEVICE_ROWS)
+        base_url = self._read_runtime_url(base_url)
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be > 0")
+        if (username is None) != (password is None):
+            raise ValueError("username and password must be provided together")
+
+        ssl_context = self._build_tls_context(ca_file, ca_path)
+        token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
+            base_url, timeout_seconds, username, password, ssl_context
+        )
+        query_parts = [f"cmd={quote_plus(LIST_DEVICES_COMMAND)}", "XHR=1"]
+        if token:
+            query_parts.append(f"fwcsrf={quote_plus(token)}")
+        decoded = self._http_get_text_no_redirects(
+            self._build_live_request(base_url, query_parts),
+            timeout_seconds, username, password, ssl_context,
+        )
+
+        rows: list[dict[str, str | None]] = []
+        for item in self._parse_jsonlist2_response(decoded, "devices", strict_results=True):
+            name = item.get("Name")
+            if not isinstance(name, str):
+                raise ValueError("Unexpected jsonlist2 devices Name format")
+            internals = self._normalize_jsonlist2_values(item.get("Internals"), "Internals")
+            # Only real attributes: jsonlist2 also returns readings of the same name.
+            attributes = self._normalize_jsonlist2_values(item.get("Attributes"), "Attributes")
+            row = device_row(
+                name,
+                internals.get("TYPE"),
+                {key: self._mask_value(key, value) for key, value in attributes.items()},
+            )
+            if device_filter.matches(row):
+                rows.append(row)
+        rows.sort(key=lambda row: row["name"] or "")
+        return rows_to_table(
+            rows, ["name", "type", *ROW_ATTRIBUTES], limit=limit, cursor=cursor
+        )
+
     def get_live_device_http(
         self,
         base_url: str | None,
@@ -1626,32 +1686,49 @@ class FhemMcpServer:
         include_source: bool = True,
         limit: int | None = None,
         cursor: str | None = None,
+        name_contains: str | None = None,
+        room: str | None = None,
+        type: str | None = None,
+        generic_device_type: str | None = None,
     ) -> list[dict[str, object]] | dict[str, object]:
+        device_filter = DeviceFilter(name_contains, room, type, generic_device_type)
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
         devices = self._collect_devices_recursive(file_path)
-        rows = [
-            {
-                "name": dev.name,
-                "type": dev.device_type,
-                "file": str(dev.source.file_path.relative_to(self.config_root)),
-                "line": dev.source.line_number,
-            }
-            for dev in devices.values()
-        ]
+        # Masked devices; a repeated attribute keeps its last value, as in FHEM.
+        matches = []
+        for dev in devices.values():
+            row = device_row(
+                dev.name, dev.device_type, {attr.name: attr.value for attr in dev.attributes}
+            )
+            if device_filter.matches(row):
+                matches.append((row, dev))
         if format == "table":
             columns = ["name", "type"]
             if include_source:
                 columns.extend(["file", "line"])
+            # After the older columns, so their positions stay stable.
+            columns.extend(ROW_ATTRIBUTES)
+            rows = [
+                {
+                    **row,
+                    "file": str(dev.source.file_path.relative_to(self.config_root)),
+                    "line": dev.source.line_number,
+                }
+                for row, dev in matches
+            ]
             return rows_to_table(rows, columns, limit=limit, cursor=cursor)
         return [
             {
                 "name": row["name"],
                 "device_type": row["type"],
                 "source_file": str(dev.source.file_path),
-                "source_line": row["line"],
+                "source_line": dev.source.line_number,
+                "alias": row["alias"],
+                "room": row["room"],
+                "generic_device_type": row["genericDeviceType"],
             }
-            for row, dev in zip(rows, devices.values())
+            for row, dev in matches
         ]
 
     def get_device(

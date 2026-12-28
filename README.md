@@ -42,13 +42,14 @@ Nicht enthalten:
 | `read_live_log_http(base_url?, log_path?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?, contains?, regex?, since?, until?, max_lines?, ignore_case?, response_format?, cursor?, context_lines?)` | Liest ein Live-Log read-only per FHEM-HTTP (`cmd=style edit ...`) und erlaubt optionale Zeilenfilter (Substring/Regex/Zeitfenster/Limit). Der additive paged-Modus liefert unveränderte Originalzeilen mit Cursor und optionalen Kontextzeilen. | `"2026.05.25 12:00:00 1: ..."` |
 | `list_live_logs_http(base_url?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Listet verfügbare Live-Logs read-only per FHEM-HTTP (`cmd=jsonlist2 TYPE=FileLog`) inkl. Log-Pattern und aktueller Datei je FileLog-Device. | `{"log_patterns":["./log/fhem-%Y-%m-%d.log"]}` |
 | `observe_live_events_http(base_url?, duration_seconds?, event_monitor_filter?, device_regex?, event_regex?, max_events?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Beobachtet den FHEMWEB Event Monitor read-only für eine begrenzte Zeit per HTTP-Longpoll (`inform=type=raw;filter=...;fmt=JSON`), nutzt einen Raw-Event-Regex (`TYPE=<type>` wird übersetzt) und liefert Events plus Zusammenfassung. | `{"event_count":2,"summary":{"devices":{"lamp":2}}}` |
+| `list_live_devices_http(base_url?, name_contains?, room?, type?, generic_device_type?, limit?, cursor?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Listet oder [sucht](#geräte-suchen) Geräte der laufenden FHEM-Instanz read-only per fest eingebautem `jsonlist2 .* TYPE alias room genericDeviceType`. Filter werden lokal ausgewertet und nie an FHEM gesendet. | `{"columns":["name","type","alias","room","genericDeviceType"],"rows":[["lamp","dummy","Stehlampe","Wohnzimmer","light"]]}` |
 | `get_live_device_http(base_url?, device_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest genau ein aktives Gerät read-only per FHEM-HTTP (`cmd=jsonlist2 <device_name>`). Freie `devspec`-Ausdrücke und FHEM-Befehle sind nicht erlaubt. | `{"name":"lamp","internals":{"TYPE":"dummy"},"attributes":{"room":"Living"},"readings":{"state":{"value":"on","time":"2026-07-15 12:00:00"}},"possible_sets":"off on","possible_attributes":"room alias"}` |
 | `run_live_get_http(device_name, get_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-get` einen gerätespezifischen FHEM-GET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"Weather","get_option":"forecast","get_parameters":"forecast tomorrow","response":"sunny"}` |
 | `set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Setzt oder ändert bei globalem `--enable-set` ein Attribut eines Geräts (`attr`); liefert `previous_state` (`set`/`unset`/`unknown`) und `previous_value` (best effort, braucht Leserecht `jsonlist2`). | `{"device_name":"lamp","attribute_name":"room","action":"set","value":"Kitchen","previous_state":"unset","previous_value":null,"response":""}` |
 | `delete_live_attr_http(device_name, attribute_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Entfernt bei globalem `--enable-set` ein Attribut eines Geräts (`deleteattr`). | `{"device_name":"lamp","attribute_name":"room","action":"delete","value":null,"previous_state":"set","previous_value":"Kitchen","response":""}` |
 | `run_live_set_http(device_name, set_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-set` einen gerätespezifischen FHEM-SET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"lamp","set_option":"on","set_parameters":"on","response":""}` |
 | `list_changed_devices_http(fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest bei globalem `--enable-get` die ungespeicherten FHEM-Strukturänderungen per fest eingebautem `save ?` (ohne Speichern, ohne Perl-Auswertung) und leitet die betroffenen Geräte ab. `device` ist `null`, wenn FHEM den Gerätenamen nicht gespeichert hat (`define`, `modify`, `configdb`). | `{"entries":[{"command":"attr","device":"lamp","detail":"lamp room Wohnzimmer"}],"devices":["lamp"]}` |
-| `list_devices(relative_path)` | Listet Geräte aus Entry-Config inkl. Includes mit Typ und Source-Position. | `[{"name":"lamp","device_type":"dummy","source_file":".../fhem.cfg","source_line":2}]` |
+| `list_devices(relative_path, format?, include_source?, limit?, cursor?, name_contains?, room?, type?, generic_device_type?)` | Listet oder [sucht](#geräte-suchen) Geräte aus Entry-Config inkl. Includes mit Typ, Source-Position, Alias, Raum und `genericDeviceType`. | `[{"name":"lamp","device_type":"dummy","source_file":".../fhem.cfg","source_line":2,"alias":"Living Room Lamp","room":null,"generic_device_type":null}]` |
 | `get_device(relative_path, device_name)` | Liefert ein Gerät mit `define`-Details und allen zugehörigen `attr`-Einträgen. | `{"name":"lamp","device_type":"dummy","attributes":[...]} ` |
 | `list_groups(relative_path?, group_name?)` | Wertet `attr <device> group ...` aus und gruppiert auf Gruppenname. | `{"Licht":["tempSensor"],"Klima":["tempSensor"]}` |
 | `list_rooms(relative_path?)` | Wertet `attr <device> room ...` inkl. Mehrfachräume/Hierarchien aus. | `{"Sensors":["tempSensor"],"system->Datenbank":["tempSensor"]}` |
@@ -124,7 +125,7 @@ Passwörter, Tokens und andere Secrets werden durch `***` ersetzt, bevor Daten d
 
 **Verhalten bei aktiver Maskierung**
 
-- Gefiltert und gesucht wird auf den maskierten Daten (`contains`, `regex`, `event_regex`, `search_config`, `find_devices_by_attr`). Nach einem Secret lässt sich nicht suchen.
+- Gefiltert und gesucht wird auf den maskierten Daten (`contains`, `regex`, `event_regex`, `search_config`, `find_devices_by_attr`, Geräte-Suche). Nach einem Secret lässt sich nicht suchen.
 - `event_monitor_filter` wird nicht an FHEM übergeben, sondern lokal (als Python-Regex) auf `<Datum> <Zeit> <Typ> <Gerät> <Event>` angewendet. FHEM sendet dafür alle Events; Datum und Zeit sind die Empfangszeit.
 - Nennt ein GET oder SET einen geheimen Namen, ist die gesamte Antwort `***`.
 - `set_live_attr_http` und `run_live_set_http` lehnen Eingaben ab, in denen `***` an der Stelle eines Secrets steht, damit ein maskierter Wert nicht das echte Secret überschreibt.
@@ -181,7 +182,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:2.0.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:2.1.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -201,7 +202,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:2.0.0",
+        "ghcr.io/sidey79/fhem-mcp:2.1.0",
         "--config-root",
         "/config",
         "mcp-stdio"
@@ -251,6 +252,27 @@ pytest
 ```
 
 
+## Geräte suchen
+
+`list_devices` sucht in der Config, `list_live_devices_http` in der laufenden FHEM-Instanz. Beide kennen dieselben Filter:
+
+| Filter | Trifft, wenn |
+|---|---|
+| `name_contains` | der Text im Gerätenamen **oder** Alias vorkommt |
+| `room` | das Gerät in diesem Raum liegt (vollständiger Name, z. B. `Haus->Küche`; mehrere Räume je Gerät werden berücksichtigt) |
+| `type` | der FHEM-Typ vollständig übereinstimmt |
+| `generic_device_type` | das Attribut `genericDeviceType` vollständig übereinstimmt |
+
+Groß- und Kleinschreibung ist egal. Mehrere Filter gelten gemeinsam (UND). Leere Filter werden abgelehnt.
+
+```json
+{"name_contains": "licht", "room": "Wohnzimmer", "limit": 50}
+```
+
+- `list_live_devices_http` liefert immer eine nach Name sortierte Tabelle mit höchstens `limit` Zeilen (Standard 100, maximal 500). Die nächste Seite gibt es mit `cursor` und denselben Filtern.
+- Der Live-Zugriff ist passiv und braucht kein `--enable-get`. Geräte, die FHEM `allowed` sperrt oder die das Attribut `ignore` tragen, fehlen im Ergebnis.
+- Als Spalte enthält `room` den vollständigen Attributwert, z. B. `Sensors,system->Datenbank`.
+
 ## LLM-optimierte Ausgabeformate
 
 Die erste additive Ausbaustufe stellt für `list_devices` eine tokenarme Tabellenausgabe bereit. Ohne `format` bleibt die bisherige Ausgabe erhalten.
@@ -275,8 +297,8 @@ Die Antwort überträgt Spaltennamen nur einmal und unterstützt begrenzte, fort
     "omitted": ["source"],
     "request_details": {"include_source": true}
   },
-  "columns": ["name", "type"],
-  "rows": [["lamp", "dummy"]],
+  "columns": ["name", "type", "alias", "room", "genericDeviceType"],
+  "rows": [["lamp", "dummy", "Living Room Lamp", null, null]],
   "count": 1,
   "truncated": false
 }

@@ -14,6 +14,12 @@ fhem-mcp --config-root tests/fixtures read_config_file fhem.cfg
 # Geräte aus einer Datei auflisten
 fhem-mcp --config-root tests/fixtures list_devices fhem.cfg
 
+# Geräte in der Config suchen
+fhem-mcp --config-root tests/fixtures list_devices fhem.cfg --format table --name-contains lamp
+
+# Geräte in der laufenden FHEM-Instanz suchen
+fhem-mcp --config-root tests/fixtures list_live_devices_http http://fhem.example:8083/fhem --name-contains licht --room Wohnzimmer
+
 # Gerätedetails lesen
 fhem-mcp --config-root tests/fixtures get_device fhem.cfg lamp
 

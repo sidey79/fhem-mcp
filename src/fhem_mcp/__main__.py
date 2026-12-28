@@ -8,6 +8,13 @@ from .server import FhemMcpServer
 from .stdio_server import StdioMcpServer
 
 
+def _add_device_filters(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--name-contains", default=None, help="Part of the device name or alias")
+    parser.add_argument("--room", default=None, help="Complete room name")
+    parser.add_argument("--type", default=None, help="Complete FHEM device type")
+    parser.add_argument("--generic-device-type", default=None, help="Complete genericDeviceType value")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fhem-mcp",
@@ -83,6 +90,21 @@ def _build_parser() -> argparse.ArgumentParser:
     list_live_logs.add_argument("--password", default=None, help="Optional basic auth password")
     list_live_logs.add_argument("--ca-file", default=None, help="Optional CA bundle file for HTTPS verification")
     list_live_logs.add_argument("--ca-path", default=None, help="Optional CA directory for HTTPS verification")
+
+    live_devices = sub.add_parser(
+        "list_live_devices_http",
+        help="List or search devices of a running FHEM via HTTP jsonlist2",
+    )
+    live_devices.add_argument("base_url", help="FHEM web endpoint, e.g. http://127.0.0.1:8083/fhem")
+    _add_device_filters(live_devices)
+    live_devices.add_argument("--limit", type=int, default=100, help="Maximum table rows, 1-500")
+    live_devices.add_argument("--cursor", default=None, help="Table pagination cursor")
+    live_devices.add_argument("--fwcsrf", default=None, help="Optional FHEM CSRF token (otherwise fetched dynamically)")
+    live_devices.add_argument("--timeout-seconds", type=float, default=5.0, help="HTTP timeout in seconds")
+    live_devices.add_argument("--username", default=None, help="Optional basic auth username")
+    live_devices.add_argument("--password", default=None, help="Optional basic auth password")
+    live_devices.add_argument("--ca-file", default=None, help="Optional CA bundle file for HTTPS verification")
+    live_devices.add_argument("--ca-path", default=None, help="Optional CA directory for HTTPS verification")
 
     live_device = sub.add_parser(
         "get_live_device_http",
@@ -181,6 +203,7 @@ def _build_parser() -> argparse.ArgumentParser:
     list_dev.add_argument("--include-source", action=argparse.BooleanOptionalAction, default=True, help="Include source columns in table output")
     list_dev.add_argument("--limit", type=int, default=None, help="Maximum table rows")
     list_dev.add_argument("--cursor", default=None, help="Table pagination cursor")
+    _add_device_filters(list_dev)
 
     get_dev = sub.add_parser("get_device", help="Get one parsed device from one config file")
     get_dev.add_argument("relative_path", help="Path relative to config-root")
@@ -261,6 +284,10 @@ def main() -> None:
             args.include_source,
             args.limit,
             args.cursor,
+            name_contains=args.name_contains,
+            room=args.room,
+            type=args.type,
+            generic_device_type=args.generic_device_type,
         )
     elif args.command == "read_live_config_http":
         result = server.read_live_config_http(args.base_url, args.config_path, args.fwcsrf, args.timeout_seconds, args.username, args.password, args.ca_file, args.ca_path)
@@ -293,6 +320,22 @@ def main() -> None:
             args.password,
             args.ca_file,
             args.ca_path,
+        )
+    elif args.command == "list_live_devices_http":
+        result = server.list_live_devices_http(
+            args.base_url,
+            name_contains=args.name_contains,
+            room=args.room,
+            type=args.type,
+            generic_device_type=args.generic_device_type,
+            limit=args.limit,
+            cursor=args.cursor,
+            fwcsrf=args.fwcsrf,
+            timeout_seconds=args.timeout_seconds,
+            username=args.username,
+            password=args.password,
+            ca_file=args.ca_file,
+            ca_path=args.ca_path,
         )
     elif args.command == "get_live_device_http":
         result = server.get_live_device_http(
