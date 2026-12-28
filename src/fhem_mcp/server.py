@@ -18,7 +18,15 @@ import re
 from urllib.request import BaseHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 from typing import Literal
 
-from .models import FhemAttribute, FhemDevice, FhemEvent
+from .masking import (
+    MASK,
+    is_hidden_name,
+    is_secret_name,
+    mask_text,
+    mask_url_credentials,
+    mask_value,
+)
+from .models import FhemAttribute, FhemDevice, FhemEvent, SourceLocation
 from .output_mapper import device_to_compact, rows_to_table
 from .output_models import (
     ChangedDeviceEntryDto,
@@ -65,7 +73,9 @@ class FhemMcpServer:
         enable_get: bool = False,
         enable_set: bool = False,
         active_runtime_base_url: str | None = None,
+        mask_secrets: bool = True,
     ) -> None:
+        self.mask_secrets = mask_secrets
         self.config_root = config_root.resolve()
         self.parser = FhemConfigParser()
         self.enable_get = enable_get
@@ -77,6 +87,66 @@ class FhemMcpServer:
         if active_runtime_base_url is not None:
             self._validate_live_base_url(active_runtime_base_url)
         self.active_runtime_base_url = active_runtime_base_url
+
+    def _mask_text(self, text: str) -> str:
+        return mask_text(text) if self.mask_secrets else text
+
+    def _mask_value(self, name: str, value: str | None) -> str | None:
+        return mask_value(name, value) if self.mask_secrets else value
+
+    def _mask_source(self, source: SourceLocation) -> SourceLocation:
+        return SourceLocation(
+            file_path=source.file_path,
+            line_number=source.line_number,
+            raw_line=self._mask_text(source.raw_line),
+        )
+
+    def _mask_device(self, device: FhemDevice) -> FhemDevice:
+        if not self.mask_secrets:
+            return device
+        return FhemDevice(
+            name=device.name,
+            device_type=device.device_type,
+            definition_tokens=mask_text(" ".join(device.definition_tokens)).split(),
+            source=self._mask_source(device.source),
+            attributes=[
+                FhemAttribute(
+                    device_name=attr.device_name,
+                    name=attr.name,
+                    value=mask_value(attr.name, attr.value) or "",
+                    source=self._mask_source(attr.source),
+                )
+                for attr in device.attributes
+            ],
+        )
+
+    def _mask_command_response(self, parameters: str, response: str) -> str:
+        """A command that names a secret may answer with the bare secret."""
+        if not self.mask_secrets:
+            return response
+        names_secret = any(
+            # ".5" is a number, "._x" or ".1abc" are hidden readings.
+            is_secret_name(token) or (is_hidden_name(token) and not token[1:].isdigit() and len(token) > 1)
+            for token in parameters.split()
+        )
+        if names_secret and response.strip():
+            return MASK
+        return mask_text(response)
+
+    def _reject_masked_input(self, value: str, field_name: str, names: list[str]) -> None:
+        """Writing a masked value back would overwrite the real secret.
+
+        "***" is only a placeholder where masking could have produced it, so that
+        a text like "*** Alarm ***" can still be written.
+        """
+        if not self.mask_secrets or MASK not in value:
+            return
+        probe = value.replace(MASK, "x" * 16)
+        if value == MASK or any(map(is_secret_name, names)) or mask_text(probe) != probe:
+            raise ValueError(
+                f"{field_name} contains the mask placeholder '{MASK}'; "
+                "writing it back would overwrite the real secret"
+            )
 
     def _resolve_in_root(self, relative_path: str) -> Path:
         target = (self.config_root / relative_path).resolve()
@@ -182,7 +252,7 @@ class FhemMcpServer:
                 active_stack.remove(resolved)
 
         visit(entry_file)
-        return devices
+        return {name: self._mask_device(device) for name, device in devices.items()}
 
     def _collect_parse_events_recursive(self, entry_file: Path) -> list[ParseEvent]:
         events: list[ParseEvent] = []
@@ -288,7 +358,7 @@ class FhemMcpServer:
     def read_config_file(self, relative_path: str) -> str:
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        return file_path.read_text(encoding="utf-8")
+        return self._mask_text(file_path.read_text(encoding="utf-8"))
 
     @staticmethod
     def _validate_live_base_url(base_url: str) -> ParseResult:
@@ -463,6 +533,32 @@ class FhemMcpServer:
         return FhemEvent(raw=raw_line, device=None, event=line)
 
     @staticmethod
+    def _mask_event(event: FhemEvent) -> FhemEvent:
+        if event.reading is not None and is_secret_name(event.reading):
+            value: str | None = MASK
+            text = f"{event.reading}: {MASK}"
+        else:
+            text = mask_text(event.event)
+            value = None if event.value is None else mask_text(event.value)
+
+        line = event.raw.strip()
+        if text == event.event and mask_text(line) == line:
+            raw = event.raw
+        elif not line.startswith(("[", "{")) and event.event and line.endswith(event.event):
+            raw = mask_text(line[: -len(event.event)]) + text
+        else:
+            # Rebuilt from the masked parts, so no unmasked payload field survives.
+            raw = json.dumps([event.device_type, event.device, text], ensure_ascii=False)
+        return FhemEvent(
+            raw=raw,
+            device=event.device,
+            event=text,
+            device_type=event.device_type,
+            reading=event.reading,
+            value=value,
+        )
+
+    @staticmethod
     def _first_string_value(payload: dict[object, object], keys: tuple[str, ...]) -> str | None:
         for key in keys:
             value = payload.get(key)
@@ -575,6 +671,14 @@ class FhemMcpServer:
         ssl_context = self._build_tls_context(ca_file, ca_path)
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(base_url, timeout_seconds, username, password, ssl_context)
 
+        # FHEM would evaluate the filter on unmasked data, which lets a caller guess
+        # secrets. With masking on, FHEM sends everything and the filter runs here.
+        local_filter = None
+        if self.mask_secrets:
+            local_filter = self._compile_optional_regex(
+                raw_event_monitor_filter, "event_monitor_filter"
+            )
+            raw_event_monitor_filter = ".*"
         query_parts = [
             "XHR=1",
             f"inform={quote_plus(f'type=raw;filter={raw_event_monitor_filter};fmt=JSON')}",
@@ -627,6 +731,15 @@ class FhemMcpServer:
                     continue
 
                 event = self._parse_event_payload(line)
+                if self.mask_secrets:
+                    if event.reading is not None and is_hidden_name(event.reading):
+                        continue
+                    event = self._mask_event(event)
+                    if local_filter is not None and not local_filter.search(
+                        f"{datetime.now():%Y-%m-%d %H:%M:%S} {event.device_type or ''} "
+                        f"{event.device or ''} {event.event}"
+                    ):
+                        continue
                 if device_pattern is not None and not device_pattern.search(event.device or ""):
                     continue
                 if event_pattern is not None and not event_pattern.search(event.event):
@@ -681,8 +794,8 @@ class FhemMcpServer:
         decoded = self._http_get_text_no_redirects(request_url, timeout_seconds, username, password, ssl_context)
         match = re.search(r"<textarea[^>]*>(.*?)</textarea>", decoded, flags=re.IGNORECASE | re.DOTALL)
         if match is not None:
-            return unescape(match.group(1))
-        return decoded
+            return self._mask_text(unescape(match.group(1)))
+        return self._mask_text(decoded)
 
     @staticmethod
     def _parse_log_timestamp(line: str) -> datetime | None:
@@ -926,7 +1039,7 @@ class FhemMcpServer:
             if isinstance(definition, str):
                 parts = definition.split()
                 if parts:
-                    def_logfile = parts[0]
+                    def_logfile = self._mask_text(parts[0])
 
             internals = item.get("Internals")
             current_logfile: str | None = None
@@ -934,7 +1047,7 @@ class FhemMcpServer:
                 for key in ("currentlogfile", "CURRENTLOGFILE", "logfile", "LOGFILE"):
                     value = internals.get(key)
                     if isinstance(value, str) and value.strip():
-                        current_logfile = value.strip()
+                        current_logfile = self._mask_text(value.strip())
                         break
 
             devices.append(
@@ -1014,7 +1127,9 @@ class FhemMcpServer:
                 raise ValueError("Unexpected jsonlist2 device reading value format")
             if timestamp is not None and not isinstance(timestamp, str):
                 raise ValueError("Unexpected jsonlist2 device reading time format")
-            readings[name] = {"value": value, "time": timestamp}
+            if self.mask_secrets and is_hidden_name(name):
+                continue
+            readings[name] = {"value": self._mask_value(name, value), "time": timestamp}
 
         possible_sets = item.get("PossibleSets")
         possible_attributes = item.get("PossibleAttrs")
@@ -1022,6 +1137,22 @@ class FhemMcpServer:
             raise ValueError("Unexpected jsonlist2 device PossibleSets format")
         if possible_attributes is not None and not isinstance(possible_attributes, str):
             raise ValueError("Unexpected jsonlist2 device PossibleAttrs format")
+        if self.mask_secrets:
+            internals = {
+                key: mask_value(key, value)
+                for key, value in internals.items()
+                if not is_hidden_name(key)
+            }
+            attributes = {
+                key: mask_value(key, value)
+                for key, value in attributes.items()
+                if not is_hidden_name(key)
+            }
+            # Widget specs such as "password:textField" are not values: URLs only.
+            if possible_sets is not None:
+                possible_sets = mask_url_credentials(possible_sets)
+            if possible_attributes is not None:
+                possible_attributes = mask_url_credentials(possible_attributes)
         return {
             "name": target_device,
             "internals": internals,
@@ -1066,7 +1197,7 @@ class FhemMcpServer:
             device_name=target_device,
             get_option=get_option,
             get_parameters=parameters,
-            response=response,
+            response=self._mask_command_response(parameters, response),
         ).model_dump()
 
     def run_live_set_http(
@@ -1085,6 +1216,7 @@ class FhemMcpServer:
         parameters, set_option = self._validate_live_command_parameters(
             set_parameters, "set_parameters"
         )
+        self._reject_masked_input(parameters, "set_parameters", parameters.split())
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be > 0")
         if (username is None) != (password is None):
@@ -1106,7 +1238,7 @@ class FhemMcpServer:
             device_name=target_device,
             set_option=set_option,
             set_parameters=parameters,
-            response=response,
+            response=self._mask_command_response(parameters, response),
         ).model_dump()
 
     def list_changed_devices_http(
@@ -1140,7 +1272,12 @@ class FhemMcpServer:
         response = self._http_get_text_no_redirects(
             request_url, timeout_seconds, username, password, ssl_context
         )
-        return self._parse_changed_devices_response(response).model_dump()
+        result = self._parse_changed_devices_response(response)
+        for entry in result.entries:
+            # Mask as the config line it stands for ("attr <device> <name> <value>").
+            line = self._mask_text(f"{entry.command} {entry.detail}")
+            entry.detail = line.partition(" ")[2]
+        return result.model_dump()
 
     @staticmethod
     def _parse_changed_devices_response(response: str) -> ChangedDevicesResultDto:
@@ -1203,6 +1340,7 @@ class FhemMcpServer:
         target_device = self._validate_live_device_name(device_name)
         target_attr = self._validate_live_attribute_name(attribute_name)
         target_value = self._validate_live_attribute_value(value)
+        self._reject_masked_input(target_value, "value", [target_attr])
         return self._run_live_attr_command(
             base_url, target_device, target_attr, "set", target_value,
             # FHEM splits command lines at ";" and reads ";;" as a literal ";",
@@ -1278,10 +1416,10 @@ class FhemMcpServer:
             device_name=device,
             attribute_name=attribute,
             action=action,
-            value=value,
+            value=self._mask_value(attribute, value),
             previous_state=previous_state,
             previous_value=previous,
-            response=response,
+            response=self._mask_command_response(attribute, response),
         ).model_dump()
 
     def _read_live_attribute_value(
@@ -1641,7 +1779,7 @@ class FhemMcpServer:
                 pass
             includes.append(
                 {
-                    "include_path": event.include.path_token,
+                    "include_path": self._mask_text(event.include.path_token),
                     "source_file": str(event.include.source.file_path),
                     "source_line": event.include.source.line_number,
                     "resolved_path": rel_resolved,
@@ -1697,7 +1835,8 @@ class FhemMcpServer:
                 text = path.read_text(encoding="utf-8")
             except (OSError, RuntimeError):
                 continue
-            for idx, line in enumerate(text.splitlines(), start=1):
+            # Search the masked text, otherwise matches reveal secrets piece by piece.
+            for idx, line in enumerate(self._mask_text(text).splitlines(), start=1):
                 if pattern in line:
                     matches.append(
                         {
@@ -1759,11 +1898,11 @@ class FhemMcpServer:
                             "type": "missing_include",
                             "file": str(inc.source.file_path),
                             "line": inc.source.line_number,
-                            "include_path": inc.path_token,
+                            "include_path": self._mask_text(inc.path_token),
                         }
                     )
 
-            text = path.read_text(encoding="utf-8")
+            text = self._mask_text(path.read_text(encoding="utf-8"))
             for idx, line in enumerate(text.splitlines(), start=1):
                 stripped = line.strip()
                 if not stripped or stripped.startswith("#") or stripped.startswith("{"):

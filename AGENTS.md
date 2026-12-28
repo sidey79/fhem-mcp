@@ -39,6 +39,7 @@ Safety:
 - every proposed patch must be reversible
 - Phase 2 SET changes runtime state only after explicit `--enable-set`; authorization remains in FHEM `allowed`
 - production FHEM must not be modified by tests
+- every output path masks secrets by default (`src/fhem_mcp/masking.py`); new tools must mask before they filter or search, and add a leak test
 
 Preferred stack:
 - Python

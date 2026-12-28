@@ -803,7 +803,7 @@ def test_get_live_device_http_rejects_malformed_jsonlist2_structures() -> None:
 
 
 def test_observe_live_events_http_reads_bounded_event_stream() -> None:
-    server = FhemMcpServer(config_root=Path("tests/fixtures"))
+    server = FhemMcpServer(config_root=Path("tests/fixtures"), mask_secrets=False)
 
     class _TokenResp:
         headers = {"X-FHEM-csrfToken": "csrf_123"}
@@ -991,7 +991,7 @@ def test_observe_live_events_http_rejects_invalid_inputs() -> None:
 
 
 def test_observe_live_events_http_read_timeout_keeps_observing_until_deadline() -> None:
-    server = FhemMcpServer(config_root=Path("tests/fixtures"))
+    server = FhemMcpServer(config_root=Path("tests/fixtures"), mask_secrets=False)
 
     class _Sock:
         def __init__(self) -> None:

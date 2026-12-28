@@ -99,11 +99,50 @@ fhem-mcp \
   run_live_set_http lamp "on"
 ```
 
-Die Schalter gelten ebenso für `mcp-stdio`. Der MCP-Server setzt ausschließlich `get <literal-device> <validated-parameters>` beziehungsweise `set <literal-device> <validated-parameters>` zusammen. Freie `devspec`, Semikolon, NUL, Zeilenumbrüche und andere Steuerzeichen sind verboten. Die FHEM-Antwort wird unverändert in `response` geliefert.
+Die Schalter gelten ebenso für `mcp-stdio`. Der MCP-Server setzt ausschließlich `get <literal-device> <validated-parameters>` beziehungsweise `set <literal-device> <validated-parameters>` zusammen. Freie `devspec`, Semikolon, NUL, Zeilenumbrüche und andere Steuerzeichen sind verboten. Die FHEM-Antwort steht in `response`; Secrets darin werden [maskiert](#secret-maskierung).
 
 Nach der globalen Aktivierung übernimmt FHEM die Autorisierung. MCP-Aufrufer können diesen gebundenen Endpoint weder auswählen noch überschreiben. Aktive CSRF- und Befehlsanfragen folgen keinen HTTP-Redirects; jede 30x-Antwort wird als Fehler zurückgegeben. Für externe Automation wird eine dedizierte FHEMWEB-Instanz (`apiWeb`) empfohlen, die durch ein `allowed`-Device auf die gewünschten Benutzer, Geräte und Befehle begrenzt ist. Zusätzlich sollten `allowfrom`, HTTPS, Basic Auth und CSRF-Schutz passend konfiguriert bleiben. Der MCP-Server bildet diese FHEM-Policy bewusst nicht nach.
 
 GET ist nicht universell nebenwirkungsfrei; SET verändert den FHEM-Laufzeitzustand ausdrücklich. Beide sind **active runtime access**. `get_live_device_http` bleibt davon getrennt und liefert ausschließlich einen passiven `jsonlist2`-Snapshot. Andere FHEM-Kommandos wie `delete`, `shutdown`, `rereadcfg`, `define` oder `attr` werden nicht angeboten.
+
+## Secret-Maskierung
+
+> **Breaking Change ab 2.0.0:** Die Maskierung ist standardmäßig aktiv. Ausgaben, die bisher Rohtext waren, enthalten an geheimen Stellen `***`.
+
+Passwörter, Tokens und andere Secrets werden durch `***` ersetzt, bevor Daten den Server verlassen. Das gilt für MCP und CLI und für alle Ausgabewege: Config lesen und durchsuchen, Geräte und Attribute, Live-Gerät, Live-Config, Logs, Events, GET-/SET-Antworten, ungespeicherte Änderungen und die Fehlermeldungen der MCP-Tools.
+
+**Was maskiert wird**
+
+- Readings, Attribute und Internals mit geheimem Namen:
+  - als Teil des Namens: `password`, `passwd`, `passphrase`, `token`, `secret`, `apikey`/`api_key`, `credential`, `privatekey`, `passwort`, `kennwort`, `aeskey`, `hmkey`
+  - nur als eigenes Wort (auch in CamelCase wie `devicePIN`): `pass`, `pwd`, `pw`, `userpw`, `userpass`, `mqttpass`, `mqttpw`, `userpin`, `pin`, `pincode`, `auth`, `authorization`, `authkey`, `cookie`, `psk`
+- Zugangsdaten in URLs (`https://user:pass@host` → `https://***:***@host`, `https://token@host` → `https://***@host`)
+- Muster wie `password=...` und `"token": "..."` in Werten, Logzeilen und `DEF`; `Authorization`- und `Cookie`-Angaben vollständig
+- Ein Wert ohne Anführungszeichen wird bis zum Zeilenende maskiert (in URL-Parametern bis zum nächsten `&`), lieber zu viel als zu wenig
+- FHEM-Befehle wie `attr <device> password <wert>` in Config, Statefile und Log
+- Versteckte Readings und Internals (Name beginnt mit `.`) werden bei Live-Gerät und Events nicht ausgegeben; in `setreading`-, `setstate`- und FileLog-Zeilen wird ihr Wert maskiert.
+
+**Verhalten bei aktiver Maskierung**
+
+- Gefiltert und gesucht wird auf den maskierten Daten (`contains`, `regex`, `event_regex`, `search_config`, `find_devices_by_attr`). Nach einem Secret lässt sich nicht suchen.
+- `event_monitor_filter` wird nicht an FHEM übergeben, sondern lokal (als Python-Regex) auf `<Datum> <Zeit> <Typ> <Gerät> <Event>` angewendet. FHEM sendet dafür alle Events; Datum und Zeit sind die Empfangszeit.
+- Nennt ein GET oder SET einen geheimen Namen, ist die gesamte Antwort `***`.
+- `set_live_attr_http` und `run_live_set_http` lehnen Eingaben ab, in denen `***` an der Stelle eines Secrets steht, damit ein maskierter Wert nicht das echte Secret überschreibt.
+- `previous_value` eines geheimen Attributs ist `***`; ein solches Attribut kann nicht automatisch zurückgesetzt werden.
+
+**Abschalten**
+
+Nur der Betreiber kann die Maskierung beim Serverstart abschalten; MCP-Clients haben dafür keinen Parameter:
+
+```bash
+fhem-mcp --config-root /config --no-mask-secrets mcp-stdio
+```
+
+Dann werden Config, Logs und Laufzeitdaten unverändert als Rohtext ausgegeben.
+
+**Grenzen**
+
+Die Erkennung beruht auf Namen und Mustern. Sie ist keine Sicherheitsgrenze; FHEM `allowed` und Dateirechte bleiben maßgeblich. Nicht erkannt werden insbesondere Passwörter als bloßes Argument in `DEF` (z. B. `define x Modul host user geheim`), Secrets unter unauffälligen Namen oder in Perl-Code und Freitext ohne Schlüsselwort in Logs oder GET-Antworten.
 
 ## Parser-Verhalten
 
@@ -142,7 +181,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:1.2.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:2.0.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -162,7 +201,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:1.2.0",
+        "ghcr.io/sidey79/fhem-mcp:2.0.0",
         "--config-root",
         "/config",
         "mcp-stdio"
@@ -252,7 +291,7 @@ Die vollständigen Legacy-Ausgaben bleiben in Version 0.8 über `format="full"` 
 
 ### Exakte und paginierte Logsuche
 
-Logs bleiben absichtlich Rohtext: Treffer werden weder normalisiert noch zusammengefasst. Der kompatible Standard `response_format="text"` liefert weiterhin eine Zeichenkette. Für große Treffermengen liefert `response_format="paged"` einen kleinen Envelope um die unveränderten Originalzeilen:
+Logs bleiben absichtlich Rohtext: Treffer werden weder normalisiert noch zusammengefasst; nur Secrets werden [maskiert](#secret-maskierung). Der kompatible Standard `response_format="text"` liefert weiterhin eine Zeichenkette. Für große Treffermengen liefert `response_format="paged"` einen kleinen Envelope um die Originalzeilen:
 
 ```json
 {

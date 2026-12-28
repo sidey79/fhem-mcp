@@ -105,7 +105,8 @@ Die Standardkonfiguration:
 - verwendet ein read-only Root-Dateisystem und ein begrenztes `/tmp`-tmpfs;
 - entfernt alle Linux-Capabilities und setzt `no-new-privileges`;
 - aktiviert kein CORS;
-- aktiviert weder `--enable-get` noch `--enable-set`.
+- aktiviert weder `--enable-get` noch `--enable-set`;
+- maskiert Secrets in allen Ausgaben (siehe [README](../README.md#secret-maskierung)). Die Maskierung ist best effort und ersetzt die Netzgrenze nicht.
 
 ## Kompatibilität und Test
 
@@ -114,7 +115,7 @@ Der stdio-Server kann ebenfalls direkt aus GHCR gestartet werden:
 ```bash
 docker run --rm -i \
   -v "$FHEM_CONFIG_PATH:/config:ro" \
-  ghcr.io/sidey79/fhem-mcp:1.2.0 --config-root /config mcp-stdio
+  ghcr.io/sidey79/fhem-mcp:2.0.0 --config-root /config mcp-stdio
 ```
 
 Ein vollständiger Bridge-Smoke-Test wird in CI ausgeführt. Lokal kann er nach
