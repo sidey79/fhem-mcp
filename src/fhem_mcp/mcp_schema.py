@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class StrictModel(BaseModel):
@@ -21,7 +21,22 @@ class DeviceArgs(RelativePathArgs):
     device_name: str
 
 
-class ListDevicesArgs(RelativePathArgs):
+class DeviceFilterArgs(StrictModel):
+    name_contains: str | None = Field(
+        default=None, description="Case-insensitive substring of the device name or alias"
+    )
+    room: str | None = Field(
+        default=None, description="One complete room name, case-insensitive, e.g. Kitchen or House->Kitchen"
+    )
+    type: str | None = Field(
+        default=None, description="Complete FHEM device type (TYPE), case-insensitive"
+    )
+    generic_device_type: str | None = Field(
+        default=None, description="Complete genericDeviceType value, case-insensitive, e.g. light"
+    )
+
+
+class ListDevicesArgs(DeviceFilterArgs, RelativePathArgs):
     format: Literal["full", "table"] = "full"
     include_source: bool = True
     limit: int | None = None
@@ -114,6 +129,11 @@ class ListLiveLogsHttpArgs(StrictModel):
     ca_path: str | None = None
 
 
+class ListLiveDevicesHttpArgs(DeviceFilterArgs, ListLiveLogsHttpArgs):
+    limit: int = 100
+    cursor: str | None = None
+
+
 class GetLiveDeviceHttpArgs(ListLiveLogsHttpArgs):
     device_name: str
 
@@ -175,6 +195,7 @@ TOOL_DEFINITIONS: dict[str, tuple[str, type[BaseModel]]] = {
     "read_live_config_http": ("Read one live FHEM config via HTTP cmd=style edit", ReadLiveConfigHttpArgs),
     "read_live_log_http": ("Read live FHEM log via HTTP with optional filters", ReadLiveLogHttpArgs),
     "list_live_logs_http": ("List live FHEM logs via HTTP jsonlist2 TYPE=FileLog", ListLiveLogsHttpArgs),
+    "list_live_devices_http": ("Search devices on the running FHEM by name/alias part, room, type or genericDeviceType; paginated table", ListLiveDevicesHttpArgs),
     "get_live_device_http": ("Get one authoritative live FHEM device snapshot via HTTP jsonlist2", GetLiveDeviceHttpArgs),
     "run_live_get_http": ("Phase 2: run one device-specific FHEM GET when globally enabled", RunLiveGetHttpArgs),
     "run_live_set_http": ("Phase 2: run one device-specific FHEM SET when globally enabled", RunLiveSetHttpArgs),
@@ -182,7 +203,7 @@ TOOL_DEFINITIONS: dict[str, tuple[str, type[BaseModel]]] = {
     "delete_live_attr_http": ("Phase 2: remove one device attribute when SET is globally enabled", DeleteLiveAttrHttpArgs),
     "list_changed_devices_http": ("Phase 2: list unsaved structural changes (FHEM 'save ?') and the devices they touch when --enable-get is set", ListChangedDevicesHttpArgs),
     "observe_live_events_http": ("Observe the FHEMWEB Event Monitor via bounded HTTP raw event longpoll", ObserveLiveEventsHttpArgs),
-    "list_devices": ("List parsed devices; supports token-efficient table output", ListDevicesArgs),
+    "list_devices": ("List or search parsed config devices by name/alias part, room, type or genericDeviceType; supports token-efficient table output", ListDevicesArgs),
     "get_device": ("Get one parsed device; supports compact output", GetDeviceArgs),
     "list_groups": ("List group attribute values to devices", ListGroupsArgs),
     "list_rooms": ("List room attribute values to devices", ListRoomsArgs),

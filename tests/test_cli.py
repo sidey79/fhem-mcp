@@ -113,7 +113,8 @@ def test_compact_device_cli_forwards_output_options() -> None:
         main()
 
     server_class.return_value.list_devices.assert_called_once_with(
-        "fhem.cfg", "table", False, 25, "25"
+        "fhem.cfg", "table", False, 25, "25",
+        name_contains=None, room=None, type=None, generic_device_type=None,
     )
 
     with patch("sys.argv", [
@@ -208,3 +209,23 @@ def test_list_changed_devices_cli_takes_no_device_argument() -> None:
     assert args.command == "list_changed_devices_http"
     assert args.enable_get is True
     assert args.fwcsrf == "tok"
+
+
+def test_device_search_cli_forwards_filters() -> None:
+    filters = [
+        "--name-contains", "licht", "--room", "Kitchen",
+        "--type", "dummy", "--generic-device-type", "light",
+    ]
+    expected = {
+        "name_contains": "licht", "room": "Kitchen",
+        "type": "dummy", "generic_device_type": "light",
+    }
+    for command, target in (("list_devices", "fhem.cfg"), ("list_live_devices_http", "http://x/fhem")):
+        with patch("sys.argv", [
+            "fhem-mcp", "--config-root", "tests/fixtures", command, target, *filters,
+        ]), patch("fhem_mcp.__main__.FhemMcpServer") as server_class:
+            method = getattr(server_class.return_value, command)
+            method.return_value = {}
+            main()
+        assert method.call_args.args[0] == target
+        assert expected.items() <= method.call_args.kwargs.items()
