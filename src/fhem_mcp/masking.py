@@ -169,8 +169,11 @@ def _is_command_closed(line: str, start: int) -> bool:
     opening = _open_quote(line, start)
     if opening is None:
         return line.endswith(";")
-    closing = line.find(line[opening], start)
-    return closing > start and not _is_unfinished(line[closing + 1 :])
+    # Skips escaped quotes, which do not close the string.
+    quoted = _QUOTED[line[opening]].match(line, opening)
+    if quoted is None or quoted.end() - 1 <= start:
+        return False
+    return not _is_unfinished(line[quoted.end() :])
 
 
 def _bare_value_end(line: str, key_start: int, start: int) -> int:
@@ -192,6 +195,7 @@ def _mask_key_values(line: str) -> tuple[str, bool]:
     pieces: list[str] = []
     done = 0
     open_value = False
+    first_start = last_start = None
     for key in _KEY.finditer(line):
         if key.start() < done or not is_secret_name(key.group(1)):
             continue
@@ -199,7 +203,9 @@ def _mask_key_values(line: str) -> tuple[str, bool]:
         if start >= len(line):
             open_value = True
             continue
-        open_value = open_value or _is_unfinished(line[start:])
+        first_start = start if first_start is None else first_start
+        last_start = start
+        open_value = open_value or line[start] == "#"
         quote = line[start]
         if quote in _QUOTED:
             quoted = _QUOTED[quote].match(line, start)
@@ -217,6 +223,9 @@ def _mask_key_values(line: str) -> tuple[str, bool]:
         pieces.append(line[done:start])
         pieces.append(MASK)
         done = end
+    # Only the outermost keys: checking the rest of the line for each one is quadratic.
+    if first_start is not None and not open_value:
+        open_value = _is_unfinished(line[first_start:]) or _is_unfinished(line[last_start:])
     pieces.append(line[done:])
     return "".join(pieces), open_value
 
@@ -258,7 +267,7 @@ def _mask_logical_line(lines: list[str]) -> list[str]:
 
     out: list[str] = []
     continued = False
-    for line, (start, end, indent) in zip(lines, pieces):
+    for index, (line, (start, end, indent)) in enumerate(zip(lines, pieces)):
         suffix = " \\" if line.rstrip().endswith("\\") else ""
         if continued or (secret_start is not None and start >= secret_start):
             out.append(MASK + suffix)
@@ -267,6 +276,9 @@ def _mask_logical_line(lines: list[str]) -> list[str]:
             out.append(_mask_line(line[: indent + secret_start - start])[0] + MASK + suffix)
         else:
             masked, continued = _mask_line(line)
+            # Perl code may put the concatenation operator at the start of the next line.
+            following = parts[index + 1] if index + 1 < len(parts) else ""
+            continued = continued or (masked != line and following.startswith("."))
             out.append(masked)
     return out
 
@@ -308,7 +320,14 @@ def leaves_secret_open(text: str) -> bool:
     lines = [line for line in text.split("\n") if line.strip()]
     if not lines:
         return False
-    if _mask_key_values(lines[-1].rstrip(" \\"))[1]:
+    last = lines[-1].rstrip(" \\")
+    if _mask_key_values(last)[1]:
+        return True
+    # A quoted secret command that does not end here, e.g. in a wrongly split change.
+    if any(
+        _open_quote(last, start) is not None and not _is_command_closed(last, start)
+        for start in _embedded_secret_starts(last)
+    ):
         return True
     return "\n" in text and _mask_lines(f"{text}\nx").endswith(f"\n{MASK}")
 

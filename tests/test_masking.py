@@ -455,6 +455,11 @@ def test_masked_multi_line_values_cannot_be_written_back(tmp_path: Path) -> None
         f"fhem('set x password '.\n'{LEAK}');;",
         f"fhem('set x password\n{LEAK}');;",
         f"set x password abc\n{LEAK}",
+        # An escaped quote does not close the command.
+        f'fhem("set x password \\"ab\n{LEAK}");;',
+        # The concatenation operator starts the next line.
+        f"fhem('set x password ab'\n . '{LEAK}');;",
+        f"password => 'ab'\n . '{LEAK}'",
     ),
 )
 def test_secrets_spanning_lines_are_masked(value: str) -> None:
@@ -493,3 +498,14 @@ def test_indented_commands_inside_braces_are_not_new_changes(tmp_path: Path) -> 
     result = _unsaved(tmp_path, "  attr n1 stateFormat {\n  set x on\n  delete y\n}\n  define z\n")
     assert [entry["command"] for entry in result["entries"]] == ["attr", "define"]
     assert result["devices"] == ["n1"]
+
+
+def test_open_secret_command_is_kept_across_a_wrongly_split_change(tmp_path: Path) -> None:
+    body = f"  attr n1 x fhem('set y password '.\n  set '{LEAK}');\n"
+    assert LEAK not in json.dumps(_unsaved(tmp_path, body))
+
+
+def test_many_secret_keys_on_one_line_are_checked_in_linear_time() -> None:
+    with patch("fhem_mcp.masking._is_unfinished", return_value=False) as check:
+        mask_text('"token":"abc",' * 100)
+    assert check.call_count <= 2
