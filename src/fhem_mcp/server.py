@@ -49,6 +49,11 @@ SAVE_STATUS_HEADER = "Last unsaved structural changes:"
 NO_STRUCTURE_CHANGES_TEXT = "No structural changes."
 # Stored change commands whose parameter text starts with the device name (FHEM fhem.pl).
 CHANGE_COMMANDS_WITH_LEADING_DEVICE = frozenset({"attr", "deleteAttr", "delete"})
+# Every command FHEM records as a structural change. "save ?" indents each entry by two
+# spaces but not the further lines of a multi-line value, so these mark where one starts.
+CHANGE_COMMANDS = CHANGE_COMMANDS_WITH_LEADING_DEVICE | {
+    "define", "modify", "rename", "set", "addstruct", "delstruct", "configdb",
+}
 
 
 class RejectRedirectHandler(HTTPRedirectHandler):
@@ -146,7 +151,7 @@ class FhemMcpServer:
         if not self.mask_secrets or MASK not in value:
             return
         probe = value.replace(MASK, "x" * 16)
-        if value == MASK or any(map(is_secret_name, names)) or mask_text(probe) != probe:
+        if value == MASK or any(map(is_secret_name, names)) or mask_value("", probe) != probe:
             raise ValueError(
                 f"{field_name} contains the mask placeholder '{MASK}'; "
                 "writing it back would overwrite the real secret"
@@ -1335,23 +1340,31 @@ class FhemMcpServer:
         result = self._parse_changed_devices_response(response)
         for entry in result.entries:
             # Mask as the config line it stands for ("attr <device> <name> <value>").
-            line = self._mask_text(f"{entry.command} {entry.detail}")
+            line = self._mask_value("", f"{entry.command} {entry.detail}")
             entry.detail = line.partition(" ")[2]
         return result.model_dump()
 
     @staticmethod
     def _parse_changed_devices_response(response: str) -> ChangedDevicesResultDto:
-        lines = [line.strip() for line in response.strip().splitlines()]
-        lines = [line for line in lines if line]
-        if not lines or lines == [NO_STRUCTURE_CHANGES_TEXT]:
+        header, _, body = response.strip().replace("\r\n", "\n").partition("\n")
+        header = header.strip()
+        if header in ("", NO_STRUCTURE_CHANGES_TEXT) and not body:
             return ChangedDevicesResultDto(entries=[], devices=[])
-        if lines[0] != SAVE_STATUS_HEADER:
+        if header != SAVE_STATUS_HEADER:
             raise ValueError("Unexpected FHEM response for 'save ?'; no structural change list found")
+
+        changes: list[str] = []
+        for line in body.split("\n") if body else []:
+            starts_entry = line.startswith("  ") and line[2:].partition(" ")[0] in CHANGE_COMMANDS
+            if starts_entry or not changes:
+                changes.append(line.strip())
+            else:
+                changes[-1] += f"\n{line}"
 
         entries: list[ChangedDeviceEntryDto] = []
         devices: list[str] = []
-        for line in lines[1:]:
-            command, _, detail = line.partition(" ")
+        for change in filter(None, changes):
+            command, _, detail = change.partition(" ")
             detail = detail.strip()
             device = FhemMcpServer._device_from_change(command, detail)
             if device is not None and device not in devices:
@@ -1395,7 +1408,11 @@ class FhemMcpServer:
         ca_file: str | None = None,
         ca_path: str | None = None,
     ) -> dict[str, object]:
-        """Set or change one attribute of one live device (FHEM ``attr``)."""
+        """Set or change one attribute of one live device (FHEM ``attr``).
+
+        ``value`` is the text as FHEMWEB's editor shows it: it may span several lines and
+        uses a single ";". Doubling ";" for the command line happens here.
+        """
         base_url = self._active_runtime_url("SET", self.enable_set)
         target_device = self._validate_live_device_name(device_name)
         target_attr = self._validate_live_attribute_name(attribute_name)
@@ -1539,10 +1556,10 @@ class FhemMcpServer:
 
     @staticmethod
     def _validate_live_attribute_value(value: str) -> str:
-        candidate = value.strip()
+        candidate = value.replace("\r\n", "\n").strip()
         if not candidate:
             raise ValueError("value must not be empty; use delete_live_attr_http to remove")
-        if any(unicodedata.category(ch).startswith("C") for ch in candidate):
+        if any(ch not in "\n\t" and unicodedata.category(ch).startswith("C") for ch in candidate):
             raise ValueError("value contains unsupported control characters")
         return candidate
 

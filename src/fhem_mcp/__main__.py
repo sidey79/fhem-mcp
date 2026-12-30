@@ -151,7 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     live_attr_set.add_argument("device_name", help="Literal FHEM device name")
     live_attr_set.add_argument("attribute_name", help="Literal FHEM attribute name")
-    live_attr_set.add_argument("value", help="New attribute value")
+    live_attr_set.add_argument("value", help="New attribute value; may span several lines, write ';' once")
     live_attr_set.add_argument("--fwcsrf", default=None, help="Optional FHEM CSRF token (otherwise fetched dynamically)")
     live_attr_set.add_argument("--timeout-seconds", type=float, default=5.0, help="HTTP timeout in seconds")
     live_attr_set.add_argument("--username", default=None, help="Optional basic auth username")

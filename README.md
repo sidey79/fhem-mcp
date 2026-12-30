@@ -45,7 +45,7 @@ Nicht enthalten:
 | `list_live_devices_http(base_url?, name_contains?, room?, type?, generic_device_type?, limit?, cursor?, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Listet oder [sucht](#geräte-suchen) Geräte der laufenden FHEM-Instanz read-only per fest eingebautem `jsonlist2 .* TYPE alias room genericDeviceType`. Filter werden lokal ausgewertet und nie an FHEM gesendet. | `{"columns":["name","type","alias","room","genericDeviceType"],"rows":[["lamp","dummy","Stehlampe","Wohnzimmer","light"]]}` |
 | `get_live_device_http(base_url?, device_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest genau ein aktives Gerät read-only per FHEM-HTTP (`cmd=jsonlist2 <device_name>`). Freie `devspec`-Ausdrücke und FHEM-Befehle sind nicht erlaubt. | `{"name":"lamp","internals":{"TYPE":"dummy"},"attributes":{"room":"Living"},"readings":{"state":{"value":"on","time":"2026-07-15 12:00:00"}},"possible_sets":"off on","possible_attributes":"room alias"}` |
 | `run_live_get_http(device_name, get_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-get` einen gerätespezifischen FHEM-GET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"Weather","get_option":"forecast","get_parameters":"forecast tomorrow","response":"sunny"}` |
-| `set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Setzt oder ändert bei globalem `--enable-set` ein Attribut eines Geräts (`attr`); liefert `previous_state` (`set`/`unset`/`unknown`) und `previous_value` (best effort, braucht Leserecht `jsonlist2`). | `{"device_name":"lamp","attribute_name":"room","action":"set","value":"Kitchen","previous_state":"unset","previous_value":null,"response":""}` |
+| `set_live_attr_http(device_name, attribute_name, value, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Setzt oder ändert bei globalem `--enable-set` ein Attribut eines Geräts (`attr`), auch [mehrzeilig](#mehrzeilige-attribute); liefert `previous_state` (`set`/`unset`/`unknown`) und `previous_value` (best effort, braucht Leserecht `jsonlist2`). | `{"device_name":"lamp","attribute_name":"room","action":"set","value":"Kitchen","previous_state":"unset","previous_value":null,"response":""}` |
 | `delete_live_attr_http(device_name, attribute_name, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Entfernt bei globalem `--enable-set` ein Attribut eines Geräts (`deleteattr`). | `{"device_name":"lamp","attribute_name":"room","action":"delete","value":null,"previous_state":"set","previous_value":"Kitchen","response":""}` |
 | `run_live_set_http(device_name, set_parameters, fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Führt bei globalem `--enable-set` einen gerätespezifischen FHEM-SET aus; FHEM/`allowed` autorisiert den Zugriff. | `{"device_name":"lamp","set_option":"on","set_parameters":"on","response":""}` |
 | `list_changed_devices_http(fwcsrf?, timeout_seconds?, username?, password?, ca_file?, ca_path?)` | Liest bei globalem `--enable-get` die ungespeicherten FHEM-Strukturänderungen per fest eingebautem `save ?` (ohne Speichern, ohne Perl-Auswertung) und leitet die betroffenen Geräte ab. `device` ist `null`, wenn FHEM den Gerätenamen nicht gespeichert hat (`define`, `modify`, `configdb`). | `{"entries":[{"command":"attr","device":"lamp","detail":"lamp room Wohnzimmer"}],"devices":["lamp"]}` |
@@ -100,13 +100,54 @@ fhem-mcp \
   run_live_set_http lamp "on"
 ```
 
-Die Schalter gelten ebenso für `mcp-stdio`. Der MCP-Server setzt ausschließlich `get <literal-device> <validated-parameters>` beziehungsweise `set <literal-device> <validated-parameters>` zusammen. Freie `devspec`, Semikolon, NUL, Zeilenumbrüche und andere Steuerzeichen sind verboten. Die FHEM-Antwort steht in `response`; Secrets darin werden [maskiert](#secret-maskierung).
+Die Schalter gelten ebenso für `mcp-stdio`. Der MCP-Server setzt ausschließlich `get <literal-device> <validated-parameters>` beziehungsweise `set <literal-device> <validated-parameters>` zusammen. Bei GET und SET sind freie `devspec`, Semikolon, NUL, Zeilenumbrüche und andere Steuerzeichen verboten; für Attributwerte gelten die Regeln unter [Mehrzeilige Attribute](#mehrzeilige-attribute). Die FHEM-Antwort steht in `response`; Secrets darin werden [maskiert](#secret-maskierung).
 
 Nach der globalen Aktivierung übernimmt FHEM die Autorisierung. MCP-Aufrufer können diesen gebundenen Endpoint weder auswählen noch überschreiben. Aktive CSRF- und Befehlsanfragen folgen keinen HTTP-Redirects; jede 30x-Antwort wird als Fehler zurückgegeben. Für externe Automation wird eine dedizierte FHEMWEB-Instanz (`apiWeb`) empfohlen, die durch ein `allowed`-Device auf die gewünschten Benutzer, Geräte und Befehle begrenzt ist. Zusätzlich sollten `allowfrom`, HTTPS, Basic Auth und CSRF-Schutz passend konfiguriert bleiben. Der MCP-Server bildet diese FHEM-Policy bewusst nicht nach.
 
 GET ist nicht universell nebenwirkungsfrei; SET verändert den FHEM-Laufzeitzustand ausdrücklich. Beide sind **active runtime access**. `get_live_device_http` bleibt davon getrennt und liefert ausschließlich einen passiven `jsonlist2`-Snapshot. Andere FHEM-Kommandos wie `delete`, `shutdown`, `rereadcfg`, `define` oder `attr` werden nicht angeboten.
 
-## Secret-Maskierung
+### Mehrzeilige Attribute
+
+`set_live_attr_http` setzt ein- und mehrzeilige Attribute, mit und ohne Perl-Code (z. B. `devStateIcon`, `stateFormat`, `userReadings`). `value` wird so übergeben, wie er im FHEMWEB-Editor steht:
+
+- echte Zeilenumbrüche, keine `\` am Zeilenende als Fortsetzungszeichen (das schreibt FHEM beim `save` selbst);
+- `;` nur einfach. Der Server verdoppelt es für die Befehlszeile. Ein `;;` aus der `fhem.cfg` würde so als `;;` gespeichert.
+
+Zeilenumbruch und Tab sind erlaubt, `\r\n` wird als `\n` gespeichert, alle anderen Steuerzeichen werden abgelehnt. Leerzeichen und Umbrüche am Anfang und Ende entfallen.
+
+Text ohne Perl:
+
+```json
+{"device_name": "lamp", "attribute_name": "devStateIcon", "value": "on:ios-on\noff:ios-off"}
+```
+
+Perl:
+
+```json
+{"device_name": "lamp", "attribute_name": "stateFormat", "value": "{\n  my $v = ReadingsVal($name,'state','?');\n  uc($v)\n}"}
+```
+
+In der CLI lässt sich der Wert aus einer Datei übergeben:
+
+```bash
+fhem-mcp \
+  --config-root /ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS \
+  --enable-set \
+  --active-runtime-base-url https://fhem.example:8083/fhem \
+  set_live_attr_http lamp stateFormat "$(cat stateFormat.pl)"
+```
+
+Die statischen Config-Werkzeuge (`get_device`, `list_attributes` usw.) ziehen Fortsetzungszeilen aus `fhem.cfg` weiterhin zu einer Zeile zusammen. Den unveränderten Wert liefert `get_live_device_http`.
+
+#### Integrationstest gegen eine FHEM-Testinstanz
+
+`tests/test_live_fhem.py` läuft nur, wenn `FHEM_MCP_TEST_URL` gesetzt ist. Der Test legt ein Dummy-Gerät an und führt `save` und `rereadcfg` aus, deshalb **nie gegen eine produktive Instanz** starten.
+
+```bash
+docker run -d --name fhem-mcp-test -p 8083:8083 ghcr.io/fhem/fhem-minimal-docker:5.6.4-bookworm
+FHEM_MCP_TEST_URL=http://localhost:8083/fhem pytest tests/test_live_fhem.py
+docker rm -f fhem-mcp-test
+```
 
 > **Breaking Change ab 2.0.0:** Die Maskierung ist standardmäßig aktiv. Ausgaben, die bisher Rohtext waren, enthalten an geheimen Stellen `***`.
 
@@ -182,7 +223,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:2.1.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:2.2.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -202,7 +243,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:2.1.0",
+        "ghcr.io/sidey79/fhem-mcp:2.2.0",
         "--config-root",
         "/config",
         "mcp-stdio"

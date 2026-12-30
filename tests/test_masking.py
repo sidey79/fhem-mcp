@@ -407,3 +407,32 @@ def test_unmasked_json_event_keeps_its_raw_payload(tmp_path: Path) -> None:
     with patch("fhem_mcp.server.build_opener", return_value=opener):
         result = _server(tmp_path).observe_live_events_http(None)
     assert result["events"][0]["raw"] == line
+
+
+MULTI_LINE_SECRET = "{\n  my %h = (password =>\n    '" + LEAK + "-multi');\n  1\n}"
+
+
+def test_multi_line_values_are_masked(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_set=True)
+    with _fhem(_Response(), _Response(_device_json()), _Response()):
+        result = server.set_live_attr_http("bridge", "userReadings", MULTI_LINE_SECRET)
+    assert LEAK not in json.dumps(result)
+    # As with "\\"-continued config lines, everything after the open key is masked.
+    assert result["value"] == "{\n  my %h = (password =>\n***\n***\n***"
+
+
+def test_multi_line_value_of_a_secret_attribute_is_masked(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_get=True)
+    response = f"Last unsaved structural changes:\n  attr bridge password {LEAK}\n{LEAK}-second\n"
+    with _fhem(_Response(), _Response(response)):
+        result = server.list_changed_devices_http()
+    assert LEAK not in json.dumps(result)
+    assert result["devices"] == ["bridge"]
+
+
+def test_masked_multi_line_values_cannot_be_written_back(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_set=True)
+    with _fhem() as opener:
+        with pytest.raises(ValueError, match="mask placeholder"):
+            server.set_live_attr_http("bridge", "userReadings", "{\n  my %h = (password =>\n***\n}")
+    opener.assert_not_called()

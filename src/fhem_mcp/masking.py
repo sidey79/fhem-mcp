@@ -261,10 +261,23 @@ def mask_text(content: str) -> str:
     return "".join(out)
 
 
+def _mask_lines(value: str) -> str:
+    """Mask a multi-line value like the "\\"-continued config line it is saved as.
+
+    A secret may start on one line and end on a later one.
+    """
+    lines = value.split("\n")
+    masked = _mask_logical_line([f"{line}\\" for line in lines[:-1]] + lines[-1:])
+    for index, line in enumerate(masked[:-1]):
+        line = line[:-1]  # the continuation marker added above
+        masked[index] = line[:-1] if line.endswith(f"{MASK} ") else line
+    return "\n".join(masked)
+
+
 def mask_value(name: str, value: str | None) -> str | None:
     """Mask the value of a named reading, attribute or internal."""
     if value is None:
         return None
     if is_secret_name(name):
         return MASK
-    return mask_text(value)
+    return _mask_lines(value) if "\n" in value else mask_text(value)
