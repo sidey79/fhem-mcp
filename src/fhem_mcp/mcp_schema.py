@@ -158,7 +158,13 @@ class RunLiveSetHttpArgs(ActiveRuntimeHttpArgs):
 
 class SetLiveAttrHttpArgs(ActiveRuntimeHttpArgs):
     attribute_name: str
-    value: str
+    value: str = Field(
+        description=(
+            "Attribute value as FHEMWEB's editor shows it, with or without Perl code. "
+            "May span several lines (real newlines, no trailing '\\' markers). "
+            "Write ';' once; the server escapes it."
+        )
+    )
 
 
 class DeleteLiveAttrHttpArgs(ActiveRuntimeHttpArgs):
@@ -199,7 +205,7 @@ TOOL_DEFINITIONS: dict[str, tuple[str, type[BaseModel]]] = {
     "get_live_device_http": ("Get one authoritative live FHEM device snapshot via HTTP jsonlist2", GetLiveDeviceHttpArgs),
     "run_live_get_http": ("Phase 2: run one device-specific FHEM GET when globally enabled", RunLiveGetHttpArgs),
     "run_live_set_http": ("Phase 2: run one device-specific FHEM SET when globally enabled", RunLiveSetHttpArgs),
-    "set_live_attr_http": ("Phase 2: set or change one device attribute when SET is globally enabled", SetLiveAttrHttpArgs),
+    "set_live_attr_http": ("Phase 2: set or change one device attribute (single- or multi-line, text or Perl) when SET is globally enabled", SetLiveAttrHttpArgs),
     "delete_live_attr_http": ("Phase 2: remove one device attribute when SET is globally enabled", DeleteLiveAttrHttpArgs),
     "list_changed_devices_http": ("Phase 2: list unsaved structural changes (FHEM 'save ?') and the devices they touch when --enable-get is set", ListChangedDevicesHttpArgs),
     "observe_live_events_http": ("Observe the FHEMWEB Event Monitor via bounded HTTP raw event longpoll", ObserveLiveEventsHttpArgs),

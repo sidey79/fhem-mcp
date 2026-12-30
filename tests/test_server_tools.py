@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import unquote_plus
+from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 from fhem_mcp.server import FhemMcpServer, RejectRedirectHandler
 
@@ -1505,7 +1505,7 @@ def test_live_attr_tools_reject_unsafe_inputs_before_network() -> None:
     for attr in ("", "  ", "ro om", "room;x", "ro\nom", "a=b"):
         calls.append(lambda a=attr: server.set_live_attr_http("lamp", a, "x", fwcsrf="t"))
         calls.append(lambda a=attr: server.delete_live_attr_http("lamp", a, fwcsrf="t"))
-    for value in ("", "   ", "a\nb", "a\tb", "a\0b", "a\x7fb"):
+    for value in ("", "   ", "\n\n", "a\rb", "a\x0bb", "a\0b", "a\x7fb", "a\n\x1bb"):
         calls.append(lambda v=value: server.set_live_attr_http("lamp", "room", v, fwcsrf="t"))
     for call in calls:
         with patch("fhem_mcp.server.urlopen") as no_network:
@@ -1739,3 +1739,42 @@ def test_list_changed_devices_http_rejects_bad_timeout_and_partial_auth_before_n
             else:
                 raise AssertionError(f"Expected rejection for {kwargs}")
         no_network.assert_not_called()
+
+
+def test_set_live_attr_http_sends_multi_line_values() -> None:
+    server = _attr_server()
+    cases = (
+        ("on:ios-on\noff:ios-off", "on:ios-on\noff:ios-off"),
+        ("a\r\n\tb\r\n", "a\n\tb"),
+        ("{\n  my $x = 1;\n\n  # note; here\n  $x\n}", "{\n  my $x = 1;\n\n  # note; here\n  $x\n}"),
+    )
+    for value, stored in cases:
+        with patch.object(server, "get_live_device_http", return_value=None), \
+                patch.object(server, "_http_get_text_no_redirects", return_value="") as request:
+            result = server.set_live_attr_http("lamp", "stateFormat", value, fwcsrf="t")
+        assert result["value"] == stored
+        query = parse_qs(urlsplit(request.call_args.args[0]).query)
+        assert query["cmd"] == [f"attr ^lamp$ stateFormat {stored.replace(';', ';;')}"]
+
+
+def test_list_changed_devices_http_keeps_multi_line_values_in_one_entry() -> None:
+    server = FhemMcpServer(
+        config_root=Path("tests/fixtures"),
+        enable_get=True,
+        active_runtime_base_url="http://fhem:8083/fhem",
+    )
+    body = (
+        "Last unsaved structural changes:\n"
+        "  attr lamp stateFormat {\n  my $y = 1;\nlamp off...\n"
+        "  attr lamp devStateIcon on:a\n\noff:b\n"
+        "  define other\n"
+    ).encode("utf-8")
+    with patch("fhem_mcp.server.build_opener", return_value=_changed_devices_opener(body)):
+        result = server.list_changed_devices_http(fwcsrf="tok")
+
+    assert [(entry["command"], entry["detail"]) for entry in result["entries"]] == [
+        ("attr", "lamp stateFormat {\n  my $y = 1;\nlamp off..."),
+        ("attr", "lamp devStateIcon on:a\n\noff:b"),
+        ("define", "other"),
+    ]
+    assert result["devices"] == ["lamp"]

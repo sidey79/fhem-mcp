@@ -407,3 +407,105 @@ def test_unmasked_json_event_keeps_its_raw_payload(tmp_path: Path) -> None:
     with patch("fhem_mcp.server.build_opener", return_value=opener):
         result = _server(tmp_path).observe_live_events_http(None)
     assert result["events"][0]["raw"] == line
+
+
+MULTI_LINE_SECRET = "{\n  my %h = (password =>\n    '" + LEAK + "-multi');\n  1\n}"
+
+
+def test_multi_line_values_are_masked(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_set=True)
+    with _fhem(_Response(), _Response(_device_json()), _Response()):
+        result = server.set_live_attr_http("bridge", "userReadings", MULTI_LINE_SECRET)
+    assert LEAK not in json.dumps(result)
+    # As with "\\"-continued config lines, everything after the open key is masked.
+    assert result["value"] == "{\n  my %h = (password =>\n***\n***\n***"
+
+
+def test_multi_line_value_of_a_secret_attribute_is_masked(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_get=True)
+    response = f"Last unsaved structural changes:\n  attr bridge password {LEAK}\n{LEAK}-second\n"
+    with _fhem(_Response(), _Response(response)):
+        result = server.list_changed_devices_http()
+    assert LEAK not in json.dumps(result)
+    assert result["devices"] == ["bridge"]
+
+
+def test_masked_multi_line_values_cannot_be_written_back(tmp_path: Path) -> None:
+    server = _server(tmp_path, enable_set=True)
+    with _fhem() as opener:
+        with pytest.raises(ValueError, match="mask placeholder"):
+            server.set_live_attr_http("bridge", "userReadings", "{\n  my %h = (password =>\n***\n}")
+    opener.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        # The line with the open key already ends in a backslash.
+        f"password => \\\n'{LEAK}'",
+        f"password => \\\\\n'{LEAK}'",
+        # Something follows the key, but the value is not complete.
+        f"password => (\n '{LEAK}')",
+        f"password => [\n '{LEAK}' ]",
+        f"password => {{\n a => '{LEAK}' }}",
+        f"password => # see below\n'{LEAK}'",
+        f"password => 'ab' .\n'{LEAK}'",
+        f"password => $prefix . # joined\n'{LEAK}'",
+        # A secret command whose value continues on the next line.
+        f"fhem('set x password '.\n'{LEAK}');;",
+        f"fhem('set x password\n{LEAK}');;",
+        f"set x password abc\n{LEAK}",
+        # An escaped quote does not close the command.
+        f'fhem("set x password \\"ab\n{LEAK}");;',
+        # The concatenation operator starts the next line.
+        f"fhem('set x password ab'\n . '{LEAK}');;",
+        f"password => 'ab'\n . '{LEAK}'",
+    ),
+)
+def test_secrets_spanning_lines_are_masked(value: str) -> None:
+    assert LEAK not in mask_value("userReadings", value)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ("fhem('set x password abc');;", "fhem(\"set x password abc\")", "set x password abc;;"),
+)
+def test_a_closed_secret_command_keeps_the_following_lines(command: str) -> None:
+    value = f"{{\n  {command}\n  Log 1, 'fertig';;\n}}"
+    masked = mask_value("stateFormat", value)
+    assert "abc" not in masked
+    assert masked.endswith("\n  Log 1, 'fertig';;\n}")
+
+
+def _unsaved(tmp_path: Path, body: str) -> dict:
+    server = _server(tmp_path, enable_get=True)
+    with _fhem(_Response(), _Response(f"Last unsaved structural changes:\n{body}")):
+        return server.list_changed_devices_http()
+
+
+def test_open_secret_is_kept_across_a_wrongly_split_change(tmp_path: Path) -> None:
+    result = _unsaved(tmp_path, f"  attr n1 x password =>\n  set '{LEAK}'\n  attr {LEAK} y\n")
+    assert LEAK not in json.dumps(result)
+    assert result["devices"] == ["n1"]
+
+
+def test_truncated_change_does_not_mask_the_next_one(tmp_path: Path) -> None:
+    result = _unsaved(tmp_path, "  attr n1 x password =>...\n  attr lamp room Kitchen\n")
+    assert result["entries"][1] == {"command": "attr", "device": "lamp", "detail": "lamp room Kitchen"}
+
+
+def test_indented_commands_inside_braces_are_not_new_changes(tmp_path: Path) -> None:
+    result = _unsaved(tmp_path, "  attr n1 stateFormat {\n  set x on\n  delete y\n}\n  define z\n")
+    assert [entry["command"] for entry in result["entries"]] == ["attr", "define"]
+    assert result["devices"] == ["n1"]
+
+
+def test_open_secret_command_is_kept_across_a_wrongly_split_change(tmp_path: Path) -> None:
+    body = f"  attr n1 x fhem('set y password '.\n  set '{LEAK}');\n"
+    assert LEAK not in json.dumps(_unsaved(tmp_path, body))
+
+
+def test_many_secret_keys_on_one_line_are_checked_in_linear_time() -> None:
+    with patch("fhem_mcp.masking._is_unfinished", return_value=False) as check:
+        mask_text('"token":"abc",' * 100)
+    assert check.call_count <= 2
