@@ -25,6 +25,7 @@ from .masking import (
     is_secret_name,
     mask_text,
     mask_url_credentials,
+    leaves_secret_open,
     mask_value,
 )
 from .models import FhemAttribute, FhemDevice, FhemEvent, SourceLocation
@@ -1338,10 +1339,20 @@ class FhemMcpServer:
             request_url, timeout_seconds, username, password, ssl_context
         )
         result = self._parse_changed_devices_response(response)
+        secret_open = False
         for entry in result.entries:
+            # A "new" change after an open secret may really be the rest of its value.
+            if secret_open:
+                entry.device, entry.detail = None, MASK
+                continue
             # Mask as the config line it stands for ("attr <device> <name> <value>").
-            line = self._mask_value("", f"{entry.command} {entry.detail}")
-            entry.detail = line.partition(" ")[2]
+            text = f"{entry.command} {entry.detail}"
+            # FHEM cuts long parameters and appends "...": such a change ends here.
+            secret_open = (
+                self.mask_secrets and not text.endswith("...") and leaves_secret_open(text)
+            )
+            entry.detail = self._mask_value("", text).partition(" ")[2]
+        result.devices = list(dict.fromkeys(e.device for e in result.entries if e.device))
         return result.model_dump()
 
     @staticmethod
@@ -1356,7 +1367,12 @@ class FhemMcpServer:
         changes: list[str] = []
         for line in body.split("\n") if body else []:
             starts_entry = line.startswith("  ") and line[2:].partition(" ")[0] in CHANGE_COMMANDS
-            if starts_entry or not changes:
+            # An unclosed "{" means indented Perl or FHEM code, unless FHEM cut the value.
+            unfinished = bool(changes) and (
+                changes[-1].count("{") > changes[-1].count("}")
+                and not changes[-1].endswith("...")
+            )
+            if (starts_entry and not unfinished) or not changes:
                 changes.append(line.strip())
             else:
                 changes[-1] += f"\n{line}"

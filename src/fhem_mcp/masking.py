@@ -64,7 +64,7 @@ _WIDGET = re.compile(r"(?:textField(?:NL|-long)?|noArg|slider,[\d.,-]+)(?![^\s,]
 # A lookahead, so that "set by attr dev password x" still finds the inner command.
 _COMMAND = re.compile(
     r"\b(?=(?P<full>(?P<command>attr|setreading|set)[ \t]+(?:-\S+[ \t]+)*\S+[ \t]+"
-    r"(?P<name>[^\s;\"']+)[ \t]+))",
+    r"(?P<name>[^\s;\"']+)(?:[ \t]+|$)))",
     re.IGNORECASE,
 )
 _SETSTATE = re.compile(
@@ -132,12 +132,45 @@ def _leading_secret_start(line: str) -> int | None:
     return None
 
 
-def _embedded_secret_start(line: str) -> int | None:
+def _embedded_secret_starts(line: str) -> list[int]:
     """Like above, for commands quoted inside log lines or Perl code."""
     starts = [m.end("full") for m in _COMMAND.finditer(line) if _is_command_secret(m)]
     for pattern in (_SETSTATE, _FILELOG):
         starts.extend(m.end() for m in pattern.finditer(line) if _is_reading_secret(m))
-    return min(starts, default=None)
+    return starts
+
+
+def _is_unfinished(rest: str) -> bool:
+    """Whether the text after a key or closing quote goes on in the next line."""
+    code = rest
+    for quoted in _QUOTED.values():
+        code = quoted.sub("", code)
+    code = code.partition("#")[0].rstrip()
+    opened = sum(map(code.count, "([{")) - sum(map(code.count, ")]}"))
+    return rest.startswith("#") or code.endswith(".") or opened > 0
+
+
+def _open_quote(line: str, end: int) -> int | None:
+    """Position of a quote opened before ``end`` and not closed until there."""
+    for quote in "\"'":
+        before = line[:end]
+        if before.count(quote) % 2 == 0:
+            continue
+        opening = before.rfind(quote)
+        # An apostrophe in "it's" does not open a string.
+        if quote == "'" and opening and before[opening - 1].isalpha():
+            continue
+        return opening
+    return None
+
+
+def _is_command_closed(line: str, start: int) -> bool:
+    """Whether the secret command starting its value at ``start`` ends on this line."""
+    opening = _open_quote(line, start)
+    if opening is None:
+        return line.endswith(";")
+    closing = line.find(line[opening], start)
+    return closing > start and not _is_unfinished(line[closing + 1 :])
 
 
 def _bare_value_end(line: str, key_start: int, start: int) -> int:
@@ -146,15 +179,9 @@ def _bare_value_end(line: str, key_start: int, start: int) -> int:
         query = _QUERY_VALUE.match(line, start)
         assert query is not None
         return query.end()
-    for quote in "\"'":
-        before = line[:key_start]
-        if before.count(quote) % 2 == 0:
-            continue
-        opening = before.rfind(quote)
-        # An apostrophe in "it's" does not open a string.
-        if quote == "'" and opening and before[opening - 1].isalpha():
-            continue
-        closing = line.find(quote, start)
+    opening = _open_quote(line, key_start)
+    if opening is not None:
+        closing = line.find(line[opening], start)
         if closing >= 0:
             return closing
     return len(line)
@@ -172,6 +199,7 @@ def _mask_key_values(line: str) -> tuple[str, bool]:
         if start >= len(line):
             open_value = True
             continue
+        open_value = open_value or _is_unfinished(line[start:])
         quote = line[start]
         if quote in _QUOTED:
             quoted = _QUOTED[quote].match(line, start)
@@ -196,14 +224,15 @@ def _mask_key_values(line: str) -> tuple[str, bool]:
 def _mask_line(line: str) -> tuple[str, bool]:
     """Mask one line; the flag tells whether the next, continued line is secret."""
     continues = line.rstrip().endswith("\\")
-    core = line.rstrip()[:-1].rstrip() if continues else line
+    # All of them: a value's own trailing "\" precedes the continuation marker.
+    core = line.rstrip().rstrip("\\").rstrip() if continues else line
     suffix = line[len(core) :]
     secret = False
-    start = _embedded_secret_start(line)
-    if start is not None:
-        if start < len(core):
-            core = core[:start] + MASK
-        secret = True
+    starts = _embedded_secret_starts(line)
+    if starts:
+        secret = not all(_is_command_closed(core, start) for start in starts)
+        if min(starts) < len(core):
+            core = core[: min(starts)] + MASK
     core = mask_url_credentials(core)
     core = _HEADER.sub(_replace_header, core)
     core = _BEARER.sub(rf"\g<1>{MASK}", core)
@@ -272,6 +301,16 @@ def _mask_lines(value: str) -> str:
         line = line[:-1]  # the continuation marker added above
         masked[index] = line[:-1] if line.endswith(f"{MASK} ") else line
     return "\n".join(masked)
+
+
+def leaves_secret_open(text: str) -> bool:
+    """Whether a secret started in ``text`` may go on in a following line."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    if not lines:
+        return False
+    if _mask_key_values(lines[-1].rstrip(" \\"))[1]:
+        return True
+    return "\n" in text and _mask_lines(f"{text}\nx").endswith(f"\n{MASK}")
 
 
 def mask_value(name: str, value: str | None) -> str | None:
