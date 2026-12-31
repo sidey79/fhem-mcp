@@ -58,6 +58,16 @@ Alternativ über Python-Modul:
 python -m fhem_mcp --config-root tests/fixtures list_config_files
 ```
 
+## Sichtbarkeitsfilter
+
+```bash
+fhem-mcp --config-root /ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS \
+  --hidden-devices 'group=Alarm,WEB.*' \
+  list_devices fhem.cfg
+```
+
+Die Optionen gelten für die CLI und für `mcp-stdio`. Details: [README](../README.md#sichtbarkeitsfilter-für-geräte).
+
 ## MCP stdio Entry-Point
 
 ```bash

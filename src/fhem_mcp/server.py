@@ -8,11 +8,13 @@ import json
 import unicodedata
 from select import select
 from socket import timeout as SocketTimeout
-from ssl import SSLContext, create_default_context
+from ssl import SSLContext, SSLError, create_default_context
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import sys
 from time import monotonic
+from urllib.error import HTTPError, URLError
 from urllib.parse import ParseResult, quote_plus, urlparse
 import re
 from urllib.request import BaseHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
@@ -40,12 +42,23 @@ from .output_models import (
     ResponseMetaDto,
 )
 from .parser import FhemConfigParser, IncludeDirective
+from .visibility import DeviceFacts, VisibilitySettings
 
 
 SAVE_STATUS_COMMAND = "save ?"
 # Constant on purpose: caller filters are applied locally and never reach FHEM.
 LIST_DEVICES_COMMAND = " ".join(("jsonlist2 .* TYPE", *ROW_ATTRIBUTES))
 MAX_LIVE_DEVICE_ROWS = 500
+# Constant as well: the live view of the visibility filter.
+VISIBILITY_COMMAND = "jsonlist2 .* TYPE room group"
+VISIBILITY_TIMEOUT_SECONDS = 5.0
+# A log path FHEMWEB cannot split into another file name (see FW_style).
+FILTERED_LOG_PATH = re.compile(r"[A-Za-z0-9_./%-]+\.log")
+# The forms FHEM's ReplaceSetMagic expands: [device:reading] and {(perl)}.
+SET_MAGIC = re.compile(
+    r"\[(?:[ari]:)?[a-zA-Z\d._]+:[a-zA-Z\d._/-]+(?::(?:t|sec|i|[dr]\d?))?\]|\{\(.*?\)\}",
+    re.DOTALL,
+)
 SAVE_STATUS_HEADER = "Last unsaved structural changes:"
 NO_STRUCTURE_CHANGES_TEXT = "No structural changes."
 # Stored change commands whose parameter text starts with the device name (FHEM fhem.pl).
@@ -84,7 +97,13 @@ class FhemMcpServer:
         enable_set: bool = False,
         active_runtime_base_url: str | None = None,
         mask_secrets: bool = True,
+        visibility: VisibilitySettings | None = None,
     ) -> None:
+        self.visibility = visibility
+        self._visibility_warnings: set[str] = set()
+        self._visibility_ssl = (
+            None if visibility is None else self._build_tls_context(visibility.ca_file, None)
+        )
         self.mask_secrets = mask_secrets
         self.config_root = config_root.resolve()
         self.parser = FhemConfigParser()
@@ -220,7 +239,161 @@ class FhemMcpServer:
         events.sort(key=lambda event: (event.line_number, event.sequence))
         return events
 
-    def _collect_devices_recursive(self, entry_file: Path) -> dict[str, FhemDevice]:
+    def _warn_once(self, message: str) -> None:
+        if message not in self._visibility_warnings:
+            self._visibility_warnings.add(message)
+            print(f"fhem-mcp: warning: {message}", file=sys.stderr, flush=True)
+
+    def _config_view(self) -> dict[str, DeviceFacts]:
+        """Devices of the complete include tree of the configured root file."""
+        root = self._resolve_in_root(self.visibility.root_config)
+        try:
+            devices = self._collect_raw_devices(root, strict=True)
+        except OSError as exc:
+            raise ValueError(f"visibility filter: cannot read the config tree: {exc.strerror}") from exc
+        facts: dict[str, DeviceFacts] = {}
+        for name, device in devices.items():
+            attributes = {attr.name: attr.value for attr in device.attributes}
+            facts[name] = DeviceFacts(
+                device.device_type, attributes.get("room"), attributes.get("group")
+            )
+        return facts
+
+    def _live_view(
+        self,
+        base_url: str,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ssl_context: SSLContext | None,
+        token: str | None = None,
+    ) -> dict[str, DeviceFacts]:
+        if token is None:
+            token = self._fetch_fwcsrf_http_no_redirects(
+                base_url, timeout_seconds, username, password, ssl_context
+            )
+        query_parts = [f"cmd={quote_plus(VISIBILITY_COMMAND)}", "XHR=1"]
+        if token:
+            query_parts.append(f"fwcsrf={quote_plus(token)}")
+        decoded = self._http_get_text_no_redirects(
+            self._build_live_request(base_url, query_parts),
+            timeout_seconds, username, password, ssl_context,
+        )
+        facts: dict[str, DeviceFacts] = {}
+        for item in self._parse_jsonlist2_response(decoded, "visibility", strict_results=True):
+            name = item.get("Name")
+            if not isinstance(name, str):
+                raise ValueError("Unexpected jsonlist2 visibility Name format")
+            internals = self._normalize_jsonlist2_values(item.get("Internals"), "Internals")
+            attributes = self._normalize_jsonlist2_values(item.get("Attributes"), "Attributes")
+            facts[name] = DeviceFacts(
+                internals.get("TYPE"), attributes.get("room"), attributes.get("group")
+            )
+        return facts
+
+    def _combine_views(self, *views: dict[str, DeviceFacts]) -> frozenset[str]:
+        for element in self.visibility.policy.unmatched(*views):
+            self._warn_once(f"no device matches {element}")
+        return self.visibility.policy.visible_names(*views)
+
+    def _config_visibility(self) -> frozenset[str] | None:
+        """Visible names for one config tool call; ``None`` without a filter.
+
+        Works without a running FHEM. An unreachable instance is skipped, every
+        other problem is an error so that a misconfiguration does not stay silent.
+        """
+        if self.visibility is None:
+            return None
+        views = [self._config_view()]
+        if self.active_runtime_base_url is not None:
+            try:
+                views.append(
+                    self._live_view(
+                        self.active_runtime_base_url,
+                        VISIBILITY_TIMEOUT_SECONDS,
+                        self.visibility.username,
+                        self.visibility.password,
+                        self._visibility_ssl,
+                    )
+                )
+            except HTTPError as exc:
+                raise ValueError(
+                    f"visibility filter: FHEM rejected the device query (HTTP {exc.code})"
+                ) from exc
+            except (URLError, TimeoutError, ConnectionError) as exc:
+                # A certificate problem is a configuration error, not an outage.
+                if isinstance(getattr(exc, "reason", None), SSLError):
+                    raise
+                self._warn_once(
+                    "FHEM is not reachable; the visibility filter uses the config files only"
+                )
+        return self._combine_views(*views)
+
+    def _live_visibility(
+        self,
+        base_url: str,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ssl_context: SSLContext | None,
+        token: str | None,
+    ) -> tuple[frozenset[str], frozenset[str]] | None:
+        """``(visible, loaded)`` names for one live tool call; ``None`` without a filter."""
+        if self.visibility is None:
+            return None
+        if self.active_runtime_base_url is not None:
+            # The operator's instance is queried with the operator's access, so that
+            # the caller cannot narrow the live view with another account.
+            username, password = self.visibility.username, self.visibility.password
+            ssl_context, token = self._visibility_ssl, None
+        live = self._live_view(
+            base_url, timeout_seconds, username, password, ssl_context, token
+        )
+        return self._combine_views(self._config_view(), live), frozenset(live)
+
+    def _require_visible_device(
+        self,
+        device: str,
+        base_url: str,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ssl_context: SSLContext | None,
+        token: str | None,
+    ) -> None:
+        """Under a filter, only send commands for a loaded, visible device.
+
+        FHEM treats an unknown name as a regex, which could reach hidden devices.
+        """
+        names = self._live_visibility(
+            base_url, timeout_seconds, username, password, ssl_context, token
+        )
+        if names is not None and not (device in names[0] and device in names[1]):
+            raise ValueError(f"device not found: {device}")
+
+    def _require_no_filter(self, tool_name: str) -> None:
+        if self.visibility is not None:
+            raise ValueError(f"{tool_name} is disabled while the visibility filter is active")
+
+    def _require_log_access(self, tool_name: str) -> None:
+        if self.visibility is not None and not self.visibility.allow_unfiltered_logs:
+            raise ValueError(
+                f"{tool_name} is disabled while the visibility filter is active; "
+                "the operator can enable it with --allow-unfiltered-logs"
+            )
+
+    def _collect_devices_recursive(
+        self, entry_file: Path, visible: frozenset[str] | None = None
+    ) -> dict[str, FhemDevice]:
+        devices = self._collect_raw_devices(entry_file)
+        return {
+            name: self._mask_device(device)
+            for name, device in devices.items()
+            if visible is None or name in visible
+        }
+
+    def _collect_raw_devices(self, entry_file: Path, strict: bool = False) -> dict[str, FhemDevice]:
+        """Unmasked devices; ``strict`` fails on includes that cannot be read."""
         devices: dict[str, FhemDevice] = {}
         active_stack: set[Path] = set()
 
@@ -255,14 +428,19 @@ class FhemMcpServer:
                     try:
                         include_path = self._resolve_abs_in_root(parent_dir / event.include.path_token)
                         visit(include_path)
-                    except (ValueError, OSError, RuntimeError):
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        if strict:
+                            raise ValueError(
+                                "visibility filter: cannot read include "
+                                f"{self._mask_text(event.include.path_token)!r}"
+                            ) from exc
                         # best-effort parsing: unresolved/invalid includes are ignored
                         continue
             finally:
                 active_stack.remove(resolved)
 
         visit(entry_file)
-        return {name: self._mask_device(device) for name, device in devices.items()}
+        return devices
 
     def _collect_parse_events_recursive(self, entry_file: Path) -> list[ParseEvent]:
         events: list[ParseEvent] = []
@@ -329,13 +507,15 @@ class FhemMcpServer:
         if relative_path is not None:
             file_path = self._resolve_in_root(relative_path)
             self._ensure_cfg_file(file_path)
-            return self._collect_devices_recursive(file_path)
+            return self._collect_devices_recursive(file_path, self._config_visibility())
+
+        visible = self._config_visibility()
 
         devices: dict[str, FhemDevice] = {}
         files, _ = self._safe_resolve_cfg_files()
         for file_path in files:
             try:
-                parsed_devices = self._collect_devices_recursive(file_path)
+                parsed_devices = self._collect_devices_recursive(file_path, visible)
             except (ValueError, OSError, RuntimeError):
                 continue
             for name, dev in parsed_devices.items():
@@ -366,6 +546,7 @@ class FhemMcpServer:
         return resolved_files, errors
 
     def read_config_file(self, relative_path: str) -> str:
+        self._require_no_filter("read_config_file")
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
         return self._mask_text(file_path.read_text(encoding="utf-8"))
@@ -680,6 +861,8 @@ class FhemMcpServer:
         event_pattern = self._compile_optional_regex(event_regex, "event_regex")
         ssl_context = self._build_tls_context(ca_file, ca_path)
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(base_url, timeout_seconds, username, password, ssl_context)
+        # Collected before observing; events of any other name are dropped.
+        names = self._live_visibility(base_url, timeout_seconds, username, password, ssl_context, token)
 
         # FHEM would evaluate the filter on unmasked data, which lets a caller guess
         # secrets. With masking on, FHEM sends everything and the filter runs here.
@@ -741,6 +924,9 @@ class FhemMcpServer:
                     continue
 
                 event = self._parse_event_payload(line)
+                # Events of "global" name other devices (DEFINED, ATTR, ...).
+                if names is not None and (event.device == "global" or event.device not in names[0]):
+                    continue
                 if self.mask_secrets:
                     if event.reading is not None and is_hidden_name(event.reading):
                         continue
@@ -782,6 +968,25 @@ class FhemMcpServer:
         ca_path: str | None = None,
         enforce_cfg_suffix: bool = True,
     ) -> str:
+        self._require_no_filter("read_live_config_http")
+        return self._read_live_file(
+            base_url, config_path, fwcsrf, timeout_seconds, username, password,
+            ca_file, ca_path, enforce_cfg_suffix,
+        )
+
+    def _read_live_file(
+        self,
+        base_url: str | None,
+        config_path: str,
+        fwcsrf: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ca_file: str | None,
+        ca_path: str | None,
+        enforce_cfg_suffix: bool,
+        require_textarea: bool = False,
+    ) -> str:
         base_url = self._read_runtime_url(base_url)
         target_cfg = self._validate_live_edit_token(config_path, "config_path")
         if enforce_cfg_suffix and not target_cfg.endswith(".cfg"):
@@ -805,6 +1010,9 @@ class FhemMcpServer:
         match = re.search(r"<textarea[^>]*>(.*?)</textarea>", decoded, flags=re.IGNORECASE | re.DOTALL)
         if match is not None:
             return self._mask_text(unescape(match.group(1)))
+        if require_textarea:
+            # The whole FHEMWEB page would list rooms and devices in its menu.
+            raise ValueError("FHEM did not return the requested file")
         return self._mask_text(decoded)
 
     @staticmethod
@@ -1016,6 +1224,7 @@ class FhemMcpServer:
         ca_file: str | None = None,
         ca_path: str | None = None,
     ) -> dict[str, object]:
+        self._require_log_access("list_live_logs_http")
         base_url = self._read_runtime_url(base_url)
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be > 0")
@@ -1106,6 +1315,7 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
+        names = self._live_visibility(base_url, timeout_seconds, username, password, ssl_context, token)
         query_parts = [f"cmd={quote_plus(LIST_DEVICES_COMMAND)}", "XHR=1"]
         if token:
             query_parts.append(f"fwcsrf={quote_plus(token)}")
@@ -1119,6 +1329,8 @@ class FhemMcpServer:
             name = item.get("Name")
             if not isinstance(name, str):
                 raise ValueError("Unexpected jsonlist2 devices Name format")
+            if names is not None and name not in names[0]:
+                continue
             internals = self._normalize_jsonlist2_values(item.get("Internals"), "Internals")
             # Only real attributes: jsonlist2 also returns readings of the same name.
             attributes = self._normalize_jsonlist2_values(item.get("Attributes"), "Attributes")
@@ -1156,6 +1368,23 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
+        names = self._live_visibility(base_url, timeout_seconds, username, password, ssl_context, token)
+        if names is not None and target_device not in names[0]:
+            return None
+        return self._read_live_device(
+            base_url, target_device, token, timeout_seconds, username, password, ssl_context
+        )
+
+    def _read_live_device(
+        self,
+        base_url: str,
+        target_device: str,
+        token: str | None,
+        timeout_seconds: float,
+        username: str | None,
+        password: str | None,
+        ssl_context: SSLContext | None,
+    ) -> dict[str, object] | None:
         query_parts = [f"cmd={quote_plus(f'jsonlist2 {target_device}')}", "XHR=1"]
         if token:
             query_parts.append(f"fwcsrf={quote_plus(token)}")
@@ -1251,6 +1480,9 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
+        self._require_visible_device(
+            target_device, base_url, timeout_seconds, username, password, ssl_context, token
+        )
         command = f"get {target_device} {parameters}"
         query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
         if token:
@@ -1283,6 +1515,11 @@ class FhemMcpServer:
             set_parameters, "set_parameters"
         )
         self._reject_masked_input(parameters, "set_parameters", parameters.split())
+        if self.visibility is not None and SET_MAGIC.search(parameters):
+            raise ValueError(
+                "set_parameters must not contain [device:reading] or {(...)} "
+                "while the visibility filter is active"
+            )
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be > 0")
         if (username is None) != (password is None):
@@ -1291,6 +1528,9 @@ class FhemMcpServer:
         ssl_context = self._build_tls_context(ca_file, ca_path)
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
+        )
+        self._require_visible_device(
+            target_device, base_url, timeout_seconds, username, password, ssl_context, token
         )
         command = f"set {target_device} {parameters}"
         query_parts = [f"cmd={quote_plus(command)}", "XHR=1"]
@@ -1331,6 +1571,7 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
+        names = self._live_visibility(base_url, timeout_seconds, username, password, ssl_context, token)
         query_parts = [f"cmd={quote_plus(SAVE_STATUS_COMMAND)}", "XHR=1"]
         if token:
             query_parts.append(f"fwcsrf={quote_plus(token)}")
@@ -1352,6 +1593,9 @@ class FhemMcpServer:
                 self.mask_secrets and not text.endswith("...") and leaves_secret_open(text)
             )
             entry.detail = self._mask_value("", text).partition(" ")[2]
+        if names is not None:
+            # A "deleted" or renamed device is only known to the config view.
+            result.entries = [entry for entry in result.entries if entry.device in names[0]]
         result.devices = list(dict.fromkeys(e.device for e in result.entries if e.device))
         return result.model_dump()
 
@@ -1489,6 +1733,9 @@ class FhemMcpServer:
         token = fwcsrf if fwcsrf is not None else self._fetch_fwcsrf_http_no_redirects(
             base_url, timeout_seconds, username, password, ssl_context
         )
+        self._require_visible_device(
+            device, base_url, timeout_seconds, username, password, ssl_context, token
+        )
         # The optional read of the previous value shares one budget with the
         # token fetch, so it can never double the caller's timeout.
         read_budget = timeout_seconds - (monotonic() - started)
@@ -1533,9 +1780,16 @@ class FhemMcpServer:
         read (no read permission, device not found, unexpected response).
         """
         try:
-            snapshot = self.get_live_device_http(
-                None, device, token, timeout_seconds, username, password, ca_file, ca_path
-            )
+            if self.visibility is None:
+                snapshot = self.get_live_device_http(
+                    None, device, token, timeout_seconds, username, password, ca_file, ca_path
+                )
+            else:
+                # Visibility was already checked for this command.
+                snapshot = self._read_live_device(
+                    self._read_runtime_url(None), device, token, timeout_seconds,
+                    username, password, self._build_tls_context(ca_file, ca_path),
+                )
         except (OSError, ValueError):
             # Network/HTTP/timeout failures (URLError, HTTPError, TimeoutError
             # are OSError) and unparsable responses. Programming errors surface.
@@ -1660,8 +1914,14 @@ class FhemMcpServer:
         cursor: str | None = None,
         context_lines: int = 0,
     ) -> str | dict[str, object]:
+        self._require_log_access("read_live_log_http")
         if not log_path.strip():
             raise ValueError("log_path must not be empty")
+        # Otherwise the log switch would also open fhem.cfg through "style edit".
+        if self.visibility is not None and not FILTERED_LOG_PATH.fullmatch(log_path):
+            raise ValueError(
+                "log_path must be a .log file without whitespace while the visibility filter is active"
+            )
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be > 0")
         if (username is None) != (password is None):
@@ -1687,17 +1947,25 @@ class FhemMcpServer:
 
         target_log = self._validate_live_edit_token(log_path, "log_path")
 
-        raw = self.read_live_config_http(
-            base_url=base_url,
-            config_path=target_log,
-            fwcsrf=fwcsrf,
-            timeout_seconds=timeout_seconds,
-            username=username,
-            password=password,
-            ca_file=ca_file,
-            ca_path=ca_path,
-            enforce_cfg_suffix=False,
-        )
+        if self.visibility is None:
+            raw = self.read_live_config_http(
+                base_url=base_url,
+                config_path=target_log,
+                fwcsrf=fwcsrf,
+                timeout_seconds=timeout_seconds,
+                username=username,
+                password=password,
+                ca_file=ca_file,
+                ca_path=ca_path,
+                enforce_cfg_suffix=False,
+            )
+        else:
+            raw = self._read_live_file(
+                base_url, target_log, fwcsrf, timeout_seconds, username, password,
+                ca_file, ca_path,
+                enforce_cfg_suffix=False,
+                require_textarea=True,
+            )
         if response_format == "paged":
             return self._page_log_lines(
                 raw,
@@ -1727,7 +1995,7 @@ class FhemMcpServer:
         device_filter = DeviceFilter(name_contains, room, type, generic_device_type)
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        devices = self._collect_devices_recursive(file_path)
+        devices = self._collect_devices_recursive(file_path, self._config_visibility())
         # Masked devices; a repeated attribute keeps its last value, as in FHEM.
         matches = []
         for dev in devices.values():
@@ -1774,7 +2042,7 @@ class FhemMcpServer:
     ) -> dict[str, object] | None:
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        devices = self._collect_devices_recursive(file_path)
+        devices = self._collect_devices_recursive(file_path, self._config_visibility())
         device = devices.get(device_name)
         if device is None:
             return None
@@ -1814,7 +2082,7 @@ class FhemMcpServer:
     def list_attributes(self, relative_path: str, device_name: str | None = None) -> dict[str, list[dict[str, object]]]:
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        devices = self._collect_devices_recursive(file_path)
+        devices = self._collect_devices_recursive(file_path, self._config_visibility())
         results: dict[str, list[dict[str, object]]] = {}
         for name, device in devices.items():
             if device_name is not None and name != device_name:
@@ -1833,7 +2101,7 @@ class FhemMcpServer:
     def find_devices_by_attr(self, relative_path: str, attribute: str, value: str | None = None) -> list[dict[str, object]]:
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        devices = self._collect_devices_recursive(file_path)
+        devices = self._collect_devices_recursive(file_path, self._config_visibility())
         found: list[dict[str, object]] = []
         for dev in devices.values():
             for attr in dev.attributes:
@@ -1857,7 +2125,7 @@ class FhemMcpServer:
     def find_devices_by_type(self, relative_path: str, device_type: str) -> list[dict[str, object]]:
         file_path = self._resolve_in_root(relative_path)
         self._ensure_cfg_file(file_path)
-        devices = self._collect_devices_recursive(file_path)
+        devices = self._collect_devices_recursive(file_path, self._config_visibility())
         return [
             {
                 "name": dev.name,
@@ -1939,14 +2207,21 @@ class FhemMcpServer:
             self._ensure_cfg_file(file_path)
             files = self._collect_cfg_files_recursive(file_path)
 
+        visible = self._config_visibility()
         matches: list[dict[str, object]] = []
         for path in files:
             try:
                 text = path.read_text(encoding="utf-8")
+                allowed = None if visible is None else self._lines_of_devices(path, text, visible)
             except (OSError, RuntimeError):
                 continue
             # Search the masked text, otherwise matches reveal secrets piece by piece.
-            for idx, line in enumerate(self._mask_text(text).splitlines(), start=1):
+            masked = self._mask_text(text)
+            # Masking keeps every line ending; the parser only counts "\n".
+            lines = masked.splitlines() if allowed is None else masked.split("\n")
+            for idx, line in enumerate(lines, start=1):
+                if allowed is not None and idx not in allowed:
+                    continue
                 if pattern in line:
                     matches.append(
                         {
@@ -1956,7 +2231,24 @@ class FhemMcpServer:
                         }
                     )
         return matches
-    def validate_config(self, relative_path: str | None = None) -> dict[str, list[dict[str, object]]]:
+
+    def _lines_of_devices(self, path: Path, text: str, visible: frozenset[str]) -> set[int]:
+        """Line numbers of the ``define`` and ``attr`` commands of visible devices."""
+        parsed = self.parser.parse_file(path)
+        starts = [d.source.line_number for d in parsed.device_definitions if d.name in visible]
+        starts += [
+            a.source.line_number for a in parsed.attribute_definitions if a.device_name in visible
+        ]
+        lines = text.split("\n")
+        numbers: set[int] = set()
+        for number in starts:
+            numbers.add(number)
+            while number < len(lines) and self.parser._is_continuation(lines[number - 1]):
+                number += 1
+                numbers.add(number)
+        return numbers
+
+    def validate_config(self, relative_path: str | None = None) -> dict[str, object]:
         files: list[Path]
         errors: list[dict[str, object]] = []
         if relative_path is None:
@@ -1966,6 +2258,11 @@ class FhemMcpServer:
             file_path = self._resolve_in_root(relative_path)
             self._ensure_cfg_file(file_path)
             files = self._collect_cfg_files_recursive(file_path)
+
+        visible = self._config_visibility()
+
+        def shown(name: str | None) -> bool:
+            return visible is None or name in visible
 
         seen_devices: dict[str, str] = {}
         for path in files:
@@ -1983,6 +2280,8 @@ class FhemMcpServer:
 
             for dev in parsed.device_definitions:
                 position = f"{dev.source.file_path}:{dev.source.line_number}"
+                if not shown(dev.name):
+                    continue
                 if dev.name in seen_devices:
                     errors.append(
                         {
@@ -2020,7 +2319,8 @@ class FhemMcpServer:
                 parts = stripped.split()
                 if parts[0] == "define":
                     name_index = self.parser._skip_leading_flags(parts, 1)
-                    if len(parts) < name_index + 2:
+                    name = parts[name_index] if len(parts) > name_index else None
+                    if len(parts) < name_index + 2 and shown(name):
                         errors.append(
                             {
                                 "type": "invalid_define",
@@ -2031,7 +2331,8 @@ class FhemMcpServer:
                         )
                 if parts[0] == "attr":
                     device_index = self.parser._skip_leading_flags(parts, 1)
-                    if len(parts) < device_index + 2:
+                    name = parts[device_index] if len(parts) > device_index else None
+                    if len(parts) < device_index + 2 and shown(name):
                         errors.append(
                             {
                                 "type": "invalid_attr",
@@ -2041,17 +2342,21 @@ class FhemMcpServer:
                             }
                         )
 
+        if visible is not None:
+            # An empty list is not a complete check: hidden devices were skipped.
+            return {"errors": errors, "filtered": True}
         return {"errors": errors}
 
     def get_device_full(self, device_name: str) -> dict[str, object] | None:
         files, _ = self._safe_resolve_cfg_files()
+        visible = self._config_visibility()
         best_device: FhemDevice | None = None
         merged_attrs: list[FhemAttribute] = []
         seen_attr_keys: set[tuple[str, str, str, int]] = set()
 
         for file_path in files:
             try:
-                devices = self._collect_devices_recursive(file_path)
+                devices = self._collect_devices_recursive(file_path, visible)
             except (ValueError, OSError, RuntimeError):
                 continue
             device = devices.get(device_name)

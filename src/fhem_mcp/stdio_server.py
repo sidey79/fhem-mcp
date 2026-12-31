@@ -11,6 +11,7 @@ from typing import Any, BinaryIO, TextIO
 from .masking import mask_text
 from .mcp_schema import TOOL_DEFINITIONS, build_tool_list
 from .server import FhemMcpServer
+from .visibility import VisibilitySettings
 
 _SECRET_FIELD_PATTERN = re.compile(
     r'("(?:password|username|fwcsrf|authorization)"\s*:\s*)"[^"]*"',
@@ -29,6 +30,7 @@ class StdioMcpServer:
     enable_set: bool = False
     active_runtime_base_url: str | None = None
     mask_secrets: bool = True
+    visibility: VisibilitySettings | None = None
     SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
     DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
@@ -39,6 +41,7 @@ class StdioMcpServer:
             enable_set=self.enable_set,
             active_runtime_base_url=self.active_runtime_base_url,
             mask_secrets=self.mask_secrets,
+            visibility=self.visibility,
         )
 
     def run(self, instream: BinaryIO | TextIO, outstream: BinaryIO | TextIO) -> None:
@@ -195,7 +198,7 @@ class StdioMcpServer:
                     "id": req_id,
                     "result": {
                         "protocolVersion": protocol_version,
-                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "2.2.0"},
+                        "serverInfo": {"name": "fhem-mcp", "title": "FHEM Config MCP", "version": "2.3.0"},
                         "instructions": "FHEM config server with read-only inspection and independently enabled active GET and SET access governed by FHEM authorization. Secrets are shown as *** unless the operator disabled masking.",
                         "capabilities": {"tools": {}},
                     },

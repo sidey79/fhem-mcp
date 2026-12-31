@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .server import FhemMcpServer
 from .stdio_server import StdioMcpServer
+from .visibility import DEFAULT_ROOT_CONFIG, VisibilitySettings
 
 
 def _add_device_filters(parser: argparse.ArgumentParser) -> None:
@@ -44,6 +46,35 @@ def _build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Mask passwords, tokens and other secrets in all output (default: on)",
+    )
+
+    parser.add_argument(
+        "--visible-devices",
+        default=None,
+        metavar="DEVSPEC",
+        help="Only these devices are visible (NAME, TYPE, room, group; env FHEM_MCP_VISIBLE_DEVICES)",
+    )
+    parser.add_argument(
+        "--hidden-devices",
+        default=None,
+        metavar="DEVSPEC",
+        help="These devices are never visible (env FHEM_MCP_HIDDEN_DEVICES)",
+    )
+    parser.add_argument(
+        "--visibility-config",
+        default=DEFAULT_ROOT_CONFIG,
+        help="Root config file, relative to config-root, the filter reads rooms and groups from",
+    )
+    parser.add_argument(
+        "--allow-unfiltered-logs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="With a filter: keep the log tools usable, without any filtering",
+    )
+    parser.add_argument(
+        "--filter-ca-file",
+        default=None,
+        help="CA bundle file for the filter's own FHEM query",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -255,12 +286,25 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
 
+    try:
+        visibility = VisibilitySettings.from_options(
+            os.environ,
+            visible_devices=args.visible_devices,
+            hidden_devices=args.hidden_devices,
+            root_config=args.visibility_config,
+            allow_unfiltered_logs=args.allow_unfiltered_logs,
+            ca_file=args.filter_ca_file,
+        )
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+
     server = FhemMcpServer(
         config_root=args.config_root,
         enable_get=args.enable_get,
         enable_set=args.enable_set,
         active_runtime_base_url=args.active_runtime_base_url,
         mask_secrets=args.mask_secrets,
+        visibility=visibility,
     )
 
     if args.command == "mcp-stdio":
@@ -270,6 +314,7 @@ def main() -> None:
             enable_set=args.enable_set,
             active_runtime_base_url=args.active_runtime_base_url,
             mask_secrets=args.mask_secrets,
+            visibility=visibility,
         ).run(instream=__import__("sys").stdin.buffer, outstream=__import__("sys").stdout.buffer)
         return
 
