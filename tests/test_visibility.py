@@ -23,6 +23,7 @@ class FakeFhem:
     def __init__(self) -> None:
         self.devices: dict[str, dict[str, object]] = {}
         self.commands: list[str] = []
+        self.informs: list[str] = []
         self.changes = "No structural changes."
         self.page = "<textarea>2026.01.01 10:00:00 1: siren on\npassword=geheim</textarea>"
         self.events: list[str] = []
@@ -46,6 +47,7 @@ class FakeFhem:
                 self.send_header("X-FHEM-csrfToken", "token")
                 self.end_headers()
                 if "inform" in query:
+                    fake.informs.append(query["inform"][0])
                     body = "".join(f"{line}\n" for line in fake.events)
                 else:
                     body = fake.answer(query.get("cmd", [""])[0])
@@ -529,3 +531,98 @@ def test_log_answer_without_textarea_is_an_error(root, fhem) -> None:
 
     with pytest.raises(ValueError, match="did not return"):
         server.read_live_log_http(None)
+
+
+# --- bypasses ----------------------------------------------------------------
+
+
+def test_rename_entry_does_not_name_a_hidden_device(root, fhem) -> None:
+    fhem.devices["hall"] = fhem.devices.pop("siren") | {"attributes": {}}
+    fhem.changes = "Last unsaved structural changes:\n  rename siren hall\n  attr lamp room y"
+
+    result = make_server(root, fhem).list_changed_devices_http()
+
+    assert result["devices"] == ["lamp"]
+    assert HIDDEN not in json.dumps(result)
+
+
+def test_event_filter_never_reaches_fhem_under_a_filter(root, fhem) -> None:
+    fhem.events = [
+        "2026-01-01 10:00:00 dummy lamp on",
+        "2026-01-01 10:00:00 dummy sensor on",
+    ]
+    server = make_server(root, fhem, mask=False)
+
+    events = server.observe_live_events_http(
+        None, duration_seconds=1, event_monitor_filter="lamp|x;type=status"
+    )["events"]
+
+    assert fhem.informs == ["type=raw;filter=.*;fmt=JSON"]
+    assert [event["device"] for event in events] == ["lamp"]
+
+
+def test_chained_commands_do_not_reveal_a_hidden_device(root) -> None:
+    with (root / "fhem.cfg").open("a", encoding="utf-8") as handle:
+        handle.write(
+            "define door dummy;define horn dummy horn-def;;x;attr horn group Alarm\n"
+            "attr door room Flur;attr horn alias horn-alias\n"
+        )
+    server = make_server(root)
+
+    results = [
+        server.list_devices("fhem.cfg"),
+        server.get_device("fhem.cfg", "door"),
+        server.get_device_full("door"),
+        server.list_attributes("fhem.cfg"),
+        server.search_config(""),
+    ]
+
+    assert "door" in names(server)
+    assert "horn" not in json.dumps(results)
+
+
+def test_repeated_define_keeps_a_device_hidden(root) -> None:
+    with (root / "fhem.cfg").open("a", encoding="utf-8") as handle:
+        handle.write("define siren dummy\n")
+
+    assert HIDDEN not in names(make_server(root))
+
+
+def test_continued_comment_swallows_the_next_line_like_fhem(root) -> None:
+    with (root / "fhem.cfg").open("a", encoding="utf-8") as handle:
+        handle.write("# x \\\nattr siren room Küche\n")
+
+    assert HIDDEN not in names(make_server(root, hidden_devices="room=Flur"))
+
+
+def test_backslash_before_a_tab_does_not_continue_a_comment(root) -> None:
+    with (root / "fhem.cfg").open("a", encoding="utf-8") as handle:
+        handle.write("# x \\\t\nattr lamp group Alarm\n")
+
+    assert "lamp" not in names(make_server(root))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # A further line of a hidden definition which reads like a change of "lamp".
+        "  define siren notify x set a\n  attr lamp disable siren-text",
+        # An unclosed "{" of a visible value swallows the hidden entry.
+        "  attr lamp comment {\n  attr siren comment siren-text",
+    ],
+)
+def test_change_details_cannot_carry_hidden_text(root, fhem, changes: str) -> None:
+    fhem.changes = f"Last unsaved structural changes:\n{changes}"
+
+    result = make_server(root, fhem).list_changed_devices_http()
+
+    assert result["devices"] == ["lamp"]
+    assert [entry["detail"] for entry in result["entries"]] == [""]
+
+
+def test_change_details_stay_when_every_entry_is_visible(root, fhem) -> None:
+    fhem.changes = "Last unsaved structural changes:\n  attr lamp room y\n  attr sensor alias z"
+
+    result = make_server(root, fhem).list_changed_devices_http()
+
+    assert [entry["detail"] for entry in result["entries"]] == ["lamp room y", "sensor alias z"]

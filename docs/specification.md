@@ -78,6 +78,8 @@ The operator may restrict the visible devices with `--visible-devices` and `--hi
 - A device is visible if it passes in every view that knows it: the include tree of `--visibility-config` (default `fhem.cfg`) and, if available, the constant `jsonlist2 .* TYPE room group`.
 - Hidden devices behave as non-existent. GET, SET and attribute commands are only sent for a loaded, visible device; SET rejects `[device:reading]` and `{(...)}`.
 - Raw config tools are blocked. Log tools are blocked unless `--allow-unfiltered-logs` is set, and then are not filtered; `log_path` must be a `.log` path without whitespace.
+- `list_changed_devices_http` returns an empty `detail` for all entries if any entry was dropped or an entry may have absorbed another one, because `save ?` does not delimit entries.
+- The config view reads lines as FHEM does, including `;` chains and continued comment lines.
 - `validate_config` marks its result with `"filtered": true`.
 - The filter is not a replacement for FHEM `allowed`. The limits and the per-tool behaviour are listed in the README.
 

@@ -106,7 +106,7 @@ class FhemMcpServer:
         )
         self.mask_secrets = mask_secrets
         self.config_root = config_root.resolve()
-        self.parser = FhemConfigParser()
+        self.parser = FhemConfigParser(like_fhem=visibility is not None)
         self.enable_get = enable_get
         self.enable_set = enable_set
         if (enable_get or enable_set) and active_runtime_base_url is None:
@@ -406,6 +406,10 @@ class FhemMcpServer:
                 parent_dir = resolved.parent
                 for event in self._build_parse_events(resolved):
                     if event.event_type == "define":
+                        # FHEM rejects a second define. Replacing the first one would
+                        # drop the attributes the visibility filter looks at.
+                        if strict and event.device is not None and event.device.name in devices:
+                            continue
                         if event.device is not None:
                             devices[event.device.name] = FhemDevice(
                                 name=event.device.name,
@@ -865,9 +869,11 @@ class FhemMcpServer:
         names = self._live_visibility(base_url, timeout_seconds, username, password, ssl_context, token)
 
         # FHEM would evaluate the filter on unmasked data, which lets a caller guess
-        # secrets. With masking on, FHEM sends everything and the filter runs here.
+        # secrets. It also splits "inform" at ";", so the text could change the stream
+        # type and with it where the device name stands. With masking or a visibility
+        # filter, FHEM sends everything and the filter runs here.
         local_filter = None
-        if self.mask_secrets:
+        if self.mask_secrets or names is not None:
             local_filter = self._compile_optional_regex(
                 raw_event_monitor_filter, "event_monitor_filter"
             )
@@ -931,11 +937,11 @@ class FhemMcpServer:
                     if event.reading is not None and is_hidden_name(event.reading):
                         continue
                     event = self._mask_event(event)
-                    if local_filter is not None and not local_filter.search(
-                        f"{datetime.now():%Y-%m-%d %H:%M:%S} {event.device_type or ''} "
-                        f"{event.device or ''} {event.event}"
-                    ):
-                        continue
+                if local_filter is not None and not local_filter.search(
+                    f"{datetime.now():%Y-%m-%d %H:%M:%S} {event.device_type or ''} "
+                    f"{event.device or ''} {event.event}"
+                ):
+                    continue
                 if device_pattern is not None and not device_pattern.search(event.device or ""):
                     continue
                 if event_pattern is not None and not event_pattern.search(event.event):
@@ -1580,6 +1586,12 @@ class FhemMcpServer:
             request_url, timeout_seconds, username, password, ssl_context
         )
         result = self._parse_changed_devices_response(response)
+        # An unclosed "{" can pull the following changes into one entry.
+        swallowed = any(
+            self._starts_change(line)
+            for entry in result.entries
+            for line in entry.detail.split("\n")[1:]
+        )
         secret_open = False
         for entry in result.entries:
             # A "new" change after an open secret may really be the rest of its value.
@@ -1594,10 +1606,27 @@ class FhemMcpServer:
             )
             entry.detail = self._mask_value("", text).partition(" ")[2]
         if names is not None:
+            total = len(result.entries)
             # A "deleted" or renamed device is only known to the config view.
-            result.entries = [entry for entry in result.entries if entry.device in names[0]]
+            result.entries = [
+                entry
+                for entry in result.entries
+                if entry.device in names[0]
+                # "rename old new" names a second device, which may be hidden.
+                and (entry.command != "rename" or set(entry.detail.split()) <= names[0])
+            ]
+            # "save ?" does not delimit entries: a further line of a hidden device's
+            # value can read like a change of a visible one. Unless every entry is
+            # visible, the text may therefore belong to a hidden device.
+            if swallowed or len(result.entries) < total:
+                for entry in result.entries:
+                    entry.detail = ""
         result.devices = list(dict.fromkeys(e.device for e in result.entries if e.device))
         return result.model_dump()
+
+    @staticmethod
+    def _starts_change(line: str) -> bool:
+        return line.startswith("  ") and line[2:].partition(" ")[0] in CHANGE_COMMANDS
 
     @staticmethod
     def _parse_changed_devices_response(response: str) -> ChangedDevicesResultDto:
@@ -1610,7 +1639,7 @@ class FhemMcpServer:
 
         changes: list[str] = []
         for line in body.split("\n") if body else []:
-            starts_entry = line.startswith("  ") and line[2:].partition(" ")[0] in CHANGE_COMMANDS
+            starts_entry = FhemMcpServer._starts_change(line)
             # An unclosed "{" means indented Perl or FHEM code, unless FHEM cut the value.
             unfinished = bool(changes) and (
                 changes[-1].count("{") > changes[-1].count("}")
@@ -2233,7 +2262,10 @@ class FhemMcpServer:
         return matches
 
     def _lines_of_devices(self, path: Path, text: str, visible: frozenset[str]) -> set[int]:
-        """Line numbers of the ``define`` and ``attr`` commands of visible devices."""
+        """Line numbers of the ``define`` and ``attr`` commands of visible devices.
+
+        Chained commands are left out: the line may name a hidden device.
+        """
         parsed = self.parser.parse_file(path)
         starts = [d.source.line_number for d in parsed.device_definitions if d.name in visible]
         starts += [
@@ -2242,10 +2274,11 @@ class FhemMcpServer:
         lines = text.split("\n")
         numbers: set[int] = set()
         for number in starts:
-            numbers.add(number)
-            while number < len(lines) and self.parser._is_continuation(lines[number - 1]):
-                number += 1
-                numbers.add(number)
+            end = number
+            while end < len(lines) and self.parser._is_continuation(lines[end - 1]):
+                end += 1
+            if len(self.parser.split_commands("\n".join(lines[number - 1 : end]))) == 1:
+                numbers.update(range(number, end + 1))
         return numbers
 
     def validate_config(self, relative_path: str | None = None) -> dict[str, object]:

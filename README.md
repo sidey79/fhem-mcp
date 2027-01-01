@@ -369,14 +369,14 @@ Ist FHEM nicht erreichbar, arbeiten die Config-Tools nur mit der Config weiter u
 | Tools | Bei aktivem Filter |
 |---|---|
 | `list_devices`, `get_device`, `get_device_full`, `list_attributes`, `find_devices_by_*`, `list_rooms`, `list_groups`, `list_config_summary` | nur sichtbare Geräte |
-| `search_config` | nur `define`/`attr` sichtbarer Geräte, keine Kommentare, Perl-Blöcke oder `include`-Zeilen |
+| `search_config` | nur `define`/`attr` sichtbarer Geräte, keine Kommentare, Perl-Blöcke, `include`-Zeilen oder mit `;` verketteten Befehle |
 | `validate_config` | nur Befunde zu sichtbaren Geräten (und zu Dateien); Antwort enthält `"filtered": true` |
 | `list_config_files`, `list_includes` | unverändert |
 | `read_config_file`, `read_live_config_http` | gesperrt |
 | `list_live_devices_http`, `get_live_device_http` | nur sichtbare Geräte |
 | `run_live_get_http`, `run_live_set_http`, `set_live_attr_http`, `delete_live_attr_http` | nur für geladene, sichtbare Geräte mit exakt diesem Namen; `set` lehnt `[Gerät:Reading]` und `{(...)}` ab |
-| `observe_live_events_http` | nur Events sichtbarer Geräte; Events von `global` entfallen immer |
-| `list_changed_devices_http` | nur Einträge zu sichtbaren Geräten; Einträge ohne erkennbares Gerät entfallen |
+| `observe_live_events_http` | nur Events sichtbarer Geräte; Events von `global` entfallen immer; `event_monitor_filter` wertet `fhem-mcp` selbst aus |
+| `list_changed_devices_http` | nur Einträge zu sichtbaren Geräten; Einträge ohne erkennbares Gerät entfallen, `rename` nur bei sichtbarem altem und neuem Namen; `detail` ist leer, sobald ein Eintrag entfällt oder mehrere zusammengelaufen sein können |
 | `read_live_log_http`, `list_live_logs_http` | gesperrt, außer mit `--allow-unfiltered-logs` |
 
 ### Grenzen
