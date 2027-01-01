@@ -30,6 +30,18 @@ class ParseResult:
 class FhemConfigParser:
     """Best-effort parser for a subset of FHEM config syntax."""
 
+    def __init__(self, like_fhem: bool = False) -> None:
+        # Read lines as FHEM runs them: "a;b" are two commands and a comment ending
+        # in "\" swallows the next line. Needed for the visibility filter, where a
+        # device must get the same attributes and no text of another one.
+        self.like_fhem = like_fhem
+
+    @staticmethod
+    def split_commands(line: str) -> list[str]:
+        """Split at single ";" like FHEM; ";;" stays as it is written."""
+        parts = line.replace(";;", "\0").split(";")
+        return [part.replace("\0", ";;") for part in parts]
+
     def parse_file(self, file_path: Path) -> ParseResult:
         devices: dict[str, FhemDevice] = {}
         device_definitions: list[FhemDevice] = []
@@ -50,7 +62,7 @@ class FhemConfigParser:
                     buffered_line = current
                     buffered_start_line = idx
 
-                if buffered_line.lstrip().startswith("#"):
+                if not self.like_fhem and buffered_line.lstrip().startswith("#"):
                     self._parse_line(
                         file_path,
                         buffered_start_line if buffered_start_line is not None else idx,
@@ -102,9 +114,9 @@ class FhemConfigParser:
             comments=comments,
         )
 
-    @staticmethod
-    def _is_continuation(line: str) -> bool:
-        stripped = line.rstrip()
+    def _is_continuation(self, line: str) -> bool:
+        # CommandInclude only allows spaces after the "\".
+        stripped = line.rstrip(" \r") if self.like_fhem else line.rstrip()
         return stripped.endswith("\\")
 
     @staticmethod
@@ -129,6 +141,17 @@ class FhemConfigParser:
         if stripped.startswith("#"):
             comments.append(CommentLine(text=stripped[1:].lstrip(), source=SourceLocation(file_path=file_path, line_number=line_number, raw_line=raw_line)))
             return
+        if self.like_fhem:
+            commands = self.split_commands(raw_line)
+            if len(commands) > 1:
+                for command in commands:
+                    # A "#" after ";" is no comment line and matches no keyword.
+                    if not command.lstrip().startswith("#"):
+                        self._parse_line(
+                            file_path, line_number, command, devices, device_definitions,
+                            attribute_definitions, includes, comments,
+                        )
+                return
         if stripped.startswith("{"):
             return
 

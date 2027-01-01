@@ -21,6 +21,7 @@ Der Parser bildet FHEM absichtlich nicht vollständig nach. FHEMs Parser ist mit
 - Read-only Tool-Funktionen (kein Write/Apply)
 - Autoritativer Runtime-Snapshot eines einzelnen Geräts per FHEM-HTTP/`jsonlist2`
 - Unabhängig aktivierbare gerätespezifische FHEM-GETs und -SETs über HTTP
+- Optionaler [Sichtbarkeitsfilter für Geräte](#sichtbarkeitsfilter-für-geräte), den der Betreiber beim Start festlegt
 - MCP Tool-Schemas sind über Pydantic-Modelle typisiert und werden als JSON-Schema für MCP generiert
 
 Nicht enthalten:
@@ -223,7 +224,7 @@ oder das Tag `v0.11.2` von Hand.
 ## Installation
 
 Für den normalen Betrieb wird ausschließlich das veröffentlichte Docker-Image
-`ghcr.io/sidey79/fhem-mcp:2.2.0` verwendet. Wähle abhängig vom MCP-Client
+`ghcr.io/sidey79/fhem-mcp:2.3.0` verwendet. Wähle abhängig vom MCP-Client
 einen der beiden Transportwege.
 
 ### a) stdio
@@ -243,7 +244,7 @@ Read-only-Mount auf den FHEM-Config-Ordner:
         "-i",
         "-v",
         "/ABSOLUTER/PFAD/ZU/DEINEN/FHEM/CONFIGS:/config:ro",
-        "ghcr.io/sidey79/fhem-mcp:2.2.0",
+        "ghcr.io/sidey79/fhem-mcp:2.3.0",
         "--config-root",
         "/config",
         "mcp-stdio"
@@ -314,6 +315,81 @@ Groß- und Kleinschreibung ist egal. Mehrere Filter gelten gemeinsam (UND). Leer
 - `list_live_devices_http` liefert immer eine nach Name sortierte Tabelle mit höchstens `limit` Zeilen (Standard 100, maximal 500). Die nächste Seite gibt es mit `cursor` und denselben Filtern.
 - Der Live-Zugriff ist passiv und braucht kein `--enable-get`. Geräte, die FHEM `allowed` sperrt oder die das Attribut `ignore` tragen, fehlen im Ergebnis.
 - Als Spalte enthält `room` den vollständigen Attributwert, z. B. `Sensors,system->Datenbank`.
+
+## Sichtbarkeitsfilter für Geräte
+
+Der Betreiber kann beim Start festlegen, welche Geräte ein MCP-Client sieht. Ein verstecktes Gerät verhält sich wie ein nicht vorhandenes. Der Aufrufer kann den Filter nicht ändern. Ohne diese Optionen ändert sich nichts.
+
+```bash
+fhem-mcp \
+  --config-root /opt/fhem \
+  --visible-devices 'room=Küche|Bad,TYPE=HUE.*,Test_.*' \
+  --hidden-devices 'group=Alarm,WEB.*,TYPE=MQTT2_DEVICE:FILTER=room=Keller' \
+  mcp-stdio
+```
+
+| Option | Umgebungsvariable | Wirkung |
+|---|---|---|
+| `--visible-devices <devspec>` | `FHEM_MCP_VISIBLE_DEVICES` | nur diese Geräte sind sichtbar |
+| `--hidden-devices <devspec>` | `FHEM_MCP_HIDDEN_DEVICES` | diese Geräte sind nie sichtbar |
+| `--visibility-config <datei>` | – | Wurzeldatei der Config-Sicht, relativ zum Config-Root (Standard `fhem.cfg`) |
+| `--allow-unfiltered-logs` | `FHEM_MCP_ALLOW_UNFILTERED_LOGS` | gibt die Log-Tools frei, **ohne Filterung** |
+| `--filter-ca-file <datei>` | – | CA-Datei für die eigene Abfrage des Filters |
+| – | `FHEM_MCP_FILTER_USERNAME`, `FHEM_MCP_FILTER_PASSWORD_FILE` | Zugang für die Abfrage des Filters |
+
+Die Kommandozeile hat Vorrang vor der Umgebung. Eine leere Variable gilt nicht als „nicht gesetzt“, sondern beendet den Start mit Fehler.
+
+### devspec-Teilmenge
+
+`fhem-mcp` wertet die Ausdrücke selbst aus, angelehnt an FHEMs `devspec2array`:
+
+| Form | Bedeutung |
+|---|---|
+| `lamp`, `WEB.*`, `NAME=WEB.*` | Name, Regex über den ganzen Namen |
+| `TYPE=HM.*` | Typ, Regex über den ganzen Wert |
+| `room=Bad`, `group=Alarm` | ein Eintrag der Kommaliste |
+| `a,b` | Vereinigung |
+| `a:FILTER=b` | Schnittmenge |
+
+Groß- und Kleinschreibung zählt. Die Regex ist Python, nicht Perl. Das Komma trennt immer Elemente. Andere Schlüssel, Operatoren (`!=`, `~`, `<`, `>`), `i:`/`r:`/`a:`, `{Perl}` und ungültige Regex beenden den Start mit Fehler. Ein Element, das kein Gerät trifft, erzeugt eine Warnung auf stderr. Anders als FHEM behandelt `fhem-mcp` auch einen exakten Namen als Regex: `a.b` trifft auch `aXb`.
+
+### Welche Geräte sichtbar sind
+
+Ein Gerät ist sichtbar, wenn es `--visible-devices` entspricht (falls gesetzt) und nicht `--hidden-devices`, und zwar in **jeder** Sicht, die es kennt:
+
+- **Config:** der Include-Baum der Wurzeldatei, unabhängig vom `relative_path` des Aufrufs. Fehlt die Datei oder ist ein Include nicht lesbar, brechen die Tools mit Fehler ab. Geräte außerhalb dieses Baums sind versteckt.
+- **Live:** die laufende Instanz (`jsonlist2 .* TYPE room group`), sofern `--active-runtime-base-url` gesetzt ist. Live-Tools ohne diese Option fragen die `base_url` des Aufrufs.
+
+Ein neues, noch nicht geladenes Gerät entscheidet also die Config, ein noch nicht gespeichertes die Instanz. Versteckt eine der beiden Sichten ein Gerät, ist es überall versteckt.
+
+Ist FHEM nicht erreichbar, arbeiten die Config-Tools nur mit der Config weiter und melden das auf stderr. Ein Anmeldefehler oder eine unverständliche Antwort ist dagegen ein Fehler. Verlangt FHEM eine Anmeldung, braucht der Filter eigene Zugangsdaten; der Benutzer muss alle Geräte lesen dürfen, sonst fehlt der Live-Sicht ein Teil. Geräte mit dem Attribut `ignore` kennt nur die Config-Sicht.
+
+### Verhalten der Tools
+
+| Tools | Bei aktivem Filter |
+|---|---|
+| `list_devices`, `get_device`, `get_device_full`, `list_attributes`, `find_devices_by_*`, `list_rooms`, `list_groups`, `list_config_summary` | nur sichtbare Geräte |
+| `search_config` | nur `define`/`attr` sichtbarer Geräte, keine Kommentare, Perl-Blöcke, `include`-Zeilen oder mit `;` verketteten Befehle |
+| `validate_config` | nur Befunde zu sichtbaren Geräten (und zu Dateien); Antwort enthält `"filtered": true` |
+| `list_config_files`, `list_includes` | unverändert |
+| `read_config_file`, `read_live_config_http` | gesperrt |
+| `list_live_devices_http`, `get_live_device_http` | nur sichtbare Geräte |
+| `run_live_get_http`, `run_live_set_http`, `set_live_attr_http`, `delete_live_attr_http` | nur für geladene, sichtbare Geräte mit exakt diesem Namen; `set` lehnt `[Gerät:Reading]` und `{(...)}` ab |
+| `observe_live_events_http` | nur Events sichtbarer Geräte; Events von `global` entfallen immer; `event_monitor_filter` wertet `fhem-mcp` selbst aus |
+| `list_changed_devices_http` | nur Einträge zu sichtbaren Geräten; Einträge ohne erkennbares Gerät entfallen, `rename` nur bei sichtbarem altem und neuem Namen; `detail` ist leer, sobald ein Eintrag entfällt oder mehrere zusammengelaufen sein können |
+| `read_live_log_http`, `list_live_logs_http` | gesperrt, außer mit `--allow-unfiltered-logs` |
+
+### Grenzen
+
+Der Filter begrenzt, was ein Client direkt anspricht. Er ersetzt FHEM `allowed` **nicht**.
+
+- Mit `--allow-unfiltered-logs` sind Namen, Zustände und Fehlermeldungen versteckter Geräte lesbar, auch deren eigene Logdateien. Logdateien müssen dann auf `.log` enden und dürfen keinen Leerraum im Pfad haben.
+- Sichtbare Geräte können versteckte nennen oder steuern (`structure`, `notify`, `DOIF`, `DEF`, Readings, Event-Texte, Antworten auf GET/SET).
+- `get` auf `DbLog`, `FileLog` oder ähnliche Geräte liefert auch Daten versteckter Geräte. Solche Geräte mit verstecken.
+- Mit `--enable-set` kann ein Client per `set_live_attr_http` Perl in Attribute sichtbarer Geräte schreiben und damit alles erreichen. Dann ist der Filter keine Sicherheitsgrenze.
+- Ändert ein Client `room`/`group` so, dass ein Gerät nicht mehr passt, kann er das über MCP nicht zurücknehmen.
+- Wer die Config-Dateien ändern kann, bestimmt die Sichtbarkeit noch nicht geladener Geräte, ohne Live-Sicht die aller Geräte in den Config-Tools.
+- Der Config-Parser kennt nur literale `define` und `attr`. Ein `attr TYPE=x room y` sieht erst die Live-Sicht.
 
 ## LLM-optimierte Ausgabeformate
 

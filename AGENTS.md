@@ -40,6 +40,8 @@ Safety:
 - Phase 2 SET changes runtime state only after explicit `--enable-set`; authorization remains in FHEM `allowed`
 - production FHEM must not be modified by tests
 - every output path masks secrets by default (`src/fhem_mcp/masking.py`); new tools must mask before they filter or search, and add a leak test
+- every tool that returns or addresses devices applies the operator's visibility filter (`src/fhem_mcp/visibility.py`); a new tool needs an entry in `TOOL_CALLS` in `tests/test_visibility.py`
+- the devspec of the visibility filter is operator configuration and is evaluated locally; it is never taken from a caller and never sent to FHEM
 
 Preferred stack:
 - Python
